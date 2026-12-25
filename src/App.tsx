@@ -16,8 +16,13 @@ import {
   ListChecks,
   Menu,
   PenLine,
+  RotateCcw,
+  Shuffle,
   SkipForward,
   Tablet,
+  Timer,
+  Trophy,
+  Zap,
 } from "lucide-react";
 import { BANK, LESSONS, TOTAL_QUESTIONS, type Lesson, type Question } from "./data/bank";
 import { Tex } from "./components/Tex";
@@ -125,10 +130,127 @@ function loadSaved(): SavedState {
 
 const LETTERS = ["A", "B", "C", "D"];
 
+/* ---------------- Final Boss — 20-Question Blitz ----------------
+   A quick random exam over the whole curriculum: one random question
+   from every lesson, plus extra random questions from random lessons
+   to reach 20, all shuffled. No duplicates within an exam, and every
+   new exam reshuffles. Exam answers live only in exam state — they
+   never touch lesson progress, Done marks, or saved handwriting. */
+
+const EXAM_SIZE = 20;
+const EXAM_NAME = "Final Boss — 20-Question Blitz";
+
+interface ExamItem {
+  lesson: Lesson;
+  question: Question;
+}
+
+interface ExamState {
+  sessionId: string;
+  items: ExamItem[];
+  index: number;
+  answers: (number | undefined)[];
+  phase: "active" | "finished";
+  startedAt: number;
+  finishedElapsed: number | null;
+}
+
+function shuffle<T>(arr: readonly T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = a[i] as T;
+    a[i] = a[j] as T;
+    a[j] = tmp;
+  }
+  return a;
+}
+
+function generateExam(): ExamItem[] {
+  const picked = new Set<string>();
+  const items: ExamItem[] = [];
+  // One random question from each lesson, so the whole curriculum is
+  // covered every single time.
+  for (const lesson of LESSONS) {
+    const q = lesson.questions[
+      Math.floor(Math.random() * lesson.questions.length)
+    ] as Question;
+    picked.add(q.id);
+    items.push({ lesson, question: q });
+  }
+  // Extra random questions from random lessons to reach 20.
+  const extraCount = Math.max(0, EXAM_SIZE - LESSONS.length);
+  for (const lesson of shuffle(LESSONS).slice(0, extraCount)) {
+    const pool = lesson.questions.filter((q) => !picked.has(q.id));
+    const q = pool[Math.floor(Math.random() * pool.length)] as Question;
+    picked.add(q.id);
+    items.push({ lesson, question: q });
+  }
+  return shuffle(items);
+}
+
+// Best/last exam score, saved in this browser like progress is.
+const EXAM_STORAGE_KEY = "math1-question-bank:exam:v1";
+
+interface ExamScores {
+  best: number;
+  last: number;
+  attempts: number;
+}
+
+function loadExamScores(): ExamScores | null {
+  try {
+    const raw = window.localStorage.getItem(EXAM_STORAGE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    const valid = (v: unknown): v is number =>
+      typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= EXAM_SIZE;
+    if (!valid(data.best) || !valid(data.last)) return null;
+    return {
+      best: data.best,
+      last: data.last,
+      attempts:
+        typeof data.attempts === "number" && data.attempts > 0
+          ? Math.floor(data.attempts)
+          : 1,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveExamScore(score: number): ExamScores {
+  const prev = loadExamScores();
+  const next: ExamScores = {
+    best: Math.max(prev?.best ?? 0, score),
+    last: score,
+    attempts: (prev?.attempts ?? 0) + 1,
+  };
+  try {
+    window.localStorage.setItem(EXAM_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Storage unavailable — the score still shows for this visit.
+  }
+  return next;
+}
+
+function formatElapsed(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = h > 0 ? String(m).padStart(2, "0") : String(m);
+  return `${h > 0 ? `${h}:` : ""}${mm}:${String(sec).padStart(2, "0")}`;
+}
+
 export function App() {
   const [saved] = useState<SavedState>(loadSaved);
   const [progress, setProgress] = useState<Progress>(saved.progress);
-  const [view, setView] = useState<"home" | "question">(saved.view);
+  const [view, setView] = useState<"home" | "question" | "exam">(saved.view);
+  // The random exam is separate from lesson progress: answers here
+  // never mark anything Done or change saved handwriting.
+  const [exam, setExam] = useState<ExamState | null>(null);
+  const [examScores, setExamScores] = useState<ExamScores | null>(loadExamScores);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // First visit only: no saved state in this browser yet. Skipping or
   // finishing marks it seen (saved with progress), and returning
@@ -163,7 +285,13 @@ export function App() {
     try {
       window.localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ ...progress, view, tutorialSeen }),
+        // An in-progress exam is not resumed after a reload; only the
+        // lesson position is.
+        JSON.stringify({
+          ...progress,
+          view: view === "question" ? "question" : "home",
+          tutorialSeen,
+        }),
       );
     } catch {
       // Storage unavailable (private mode etc.) — progress still
@@ -227,6 +355,13 @@ export function App() {
   const resetProgress = useCallback(() => {
     // Full reset also deletes every question's saved handwriting.
     setBoardEpoch(clearAllHandwriting());
+    try {
+      window.localStorage.removeItem(EXAM_STORAGE_KEY);
+    } catch {
+      // Storage unavailable — nothing to clear.
+    }
+    setExamScores(null);
+    setExam(null);
     setProgress(freshProgress());
     setTutorialSeen(false);
     setView("home");
@@ -234,11 +369,42 @@ export function App() {
     window.scrollTo({ top: 0 });
   }, []);
 
+  const startExam = useCallback(() => {
+    setExam({
+      sessionId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      items: generateExam(),
+      index: 0,
+      answers: Array.from({ length: EXAM_SIZE }, () => undefined),
+      phase: "active",
+      startedAt: Date.now(),
+      finishedElapsed: null,
+    });
+    setView("exam");
+    setDrawerOpen(false);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const finishExam = useCallback(() => {
+      if (!exam || exam.phase !== "active") return;
+      // Exact elapsed at the moment of submitting, including any time
+      // spent on the unanswered-questions confirmation.
+      const elapsed = (Date.now() - exam.startedAt) / 1000;
+      const score = exam.items.reduce(
+        (n, item, i) => n + (exam.answers[i] === item.question.correct_index ? 1 : 0),
+        0,
+      );
+      setExamScores(saveExamScore(score));
+      setExam({ ...exam, phase: "finished", finishedElapsed: elapsed });
+      window.scrollTo({ top: 0 });
+    }, [exam]);
+
   const sidebar = (
     <Sidebar
       currentLessonId={lesson.id}
       done={progress.done}
       doneCount={doneCount}
+      examScores={examScores}
+      onStartExam={startExam}
       onOpenLesson={(id) => openLesson(id)}
       onHome={() => {
         setView("home");
@@ -289,10 +455,18 @@ export function App() {
           </button>
           <div className="min-w-0 py-2">
             <p className="truncate text-sm font-semibold">
-              {view === "question" ? lesson.title : "Mathematics (I)"}
+              {view === "question"
+                ? lesson.title
+                : view === "exam"
+                  ? EXAM_NAME
+                  : "Mathematics (I)"}
             </p>
             <p className="text-xs text-white/60">
-              {doneCount} of {TOTAL_QUESTIONS} done
+              {view === "exam" && exam
+                ? exam.phase === "finished"
+                  ? "Exam finished — review your answers"
+                  : `Question ${exam.index + 1} of ${EXAM_SIZE}`
+                : `${doneCount} of ${TOTAL_QUESTIONS} done`}
             </p>
           </div>
           <span className="ml-auto rounded-xl bg-white/10 px-3 py-2 text-xs font-bold tabular-nums">
@@ -307,8 +481,39 @@ export function App() {
               doneCount={doneCount}
               lastLesson={lesson}
               lastIndex={qIndex}
+              examScores={examScores}
+              onStartExam={startExam}
               onOpenLesson={openLesson}
               onContinue={() => openLesson(lesson.id)}
+            />
+          ) : view === "exam" && exam ? (
+            <ExamView
+              exam={exam}
+              examScores={examScores}
+              boardEpoch={boardEpoch}
+              onAnswer={(i, choice) =>
+                setExam((e) =>
+                  e
+                    ? {
+                        ...e,
+                        answers: e.answers.map((a, j) => (j === i ? choice : a)),
+                      }
+                    : e,
+                )
+              }
+              onIndex={(i) => {
+                setExam((e) =>
+                  e ? { ...e, index: Math.min(Math.max(0, i), EXAM_SIZE - 1) } : e,
+                );
+                window.scrollTo({ top: 0 });
+              }}
+              onFinish={finishExam}
+              onNewExam={startExam}
+              onHome={() => {
+                setExam(null);
+                setView("home");
+                window.scrollTo({ top: 0 });
+              }}
             />
           ) : (
             <QuestionView
@@ -360,6 +565,8 @@ function Sidebar({
   currentLessonId,
   done,
   doneCount,
+  examScores,
+  onStartExam,
   onOpenLesson,
   onHome,
   onResetProgress,
@@ -368,6 +575,8 @@ function Sidebar({
   currentLessonId: string;
   done: Record<string, boolean>;
   doneCount: number;
+  examScores: ExamScores | null;
+  onStartExam: () => void;
   onOpenLesson: (id: string) => void;
   onHome: () => void;
   onResetProgress: () => void;
@@ -425,6 +634,26 @@ function Sidebar({
             {pct}% of the course solved · saved in this browser
           </p>
         </div>
+        <button
+          type="button"
+          onClick={onStartExam}
+          className="mt-3 w-full rounded-2xl bg-[linear-gradient(120deg,#e3b9df,#8aaddb)] p-4 text-left text-[#131315] transition-opacity hover:opacity-90"
+        >
+          <span className="flex items-center gap-2 text-base leading-tight font-extrabold">
+            <Zap className="h-5 w-5 shrink-0" />
+            {EXAM_NAME}
+          </span>
+          <span className="mt-1 block text-xs leading-relaxed font-semibold text-[#131315]/70">
+            20 random questions from all {LESSONS.length} lessons — a new mix
+            every time.
+            {examScores
+              ? ` Best: ${examScores.best}/${EXAM_SIZE} · Last: ${examScores.last}/${EXAM_SIZE}`
+              : ""}
+          </span>
+          <span className="mt-2.5 inline-flex items-center gap-1.5 rounded-xl bg-[#131315] px-3.5 py-2 text-sm font-bold text-white">
+            Start the exam <ArrowRight className="h-4 w-4" />
+          </span>
+        </button>
       </div>
 
       <nav aria-label="Lessons" className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
@@ -486,10 +715,10 @@ function Sidebar({
         {confirmReset ? (
           <div>
             <p className="mb-2 text-center text-xs leading-relaxed text-white/60">
-              Reset everything? This clears all your progress and your
-              saved handwriting for every question, and restarts the
-              intro — Tablet recommended + tutorial — on your next
-              reload, like a first visit.
+              Reset everything? This clears all your progress, your
+              saved handwriting for every question, and your Final Boss
+              best score, and restarts the intro — Tablet recommended +
+              tutorial — on your next reload, like a first visit.
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -535,6 +764,8 @@ function Home({
   doneCount,
   lastLesson,
   lastIndex,
+  examScores,
+  onStartExam,
   onOpenLesson,
   onContinue,
 }: {
@@ -542,6 +773,8 @@ function Home({
   doneCount: number;
   lastLesson: Lesson;
   lastIndex: number;
+  examScores: ExamScores | null;
+  onStartExam: () => void;
   onOpenLesson: (id: string, index?: number) => void;
   onContinue: () => void;
 }) {
@@ -576,6 +809,66 @@ function Home({
           from the course notes, in order. Write your steps on the smart board,
           compare them with the solution steps, and use the last-step choices
           for a quick self-test.
+        </p>
+      </section>
+
+      {/* Final Boss exam: first and biggest after the hero. */}
+      <section className="relative mt-7 overflow-hidden rounded-3xl bg-[#131315] px-5 py-7 text-white shadow-[0_16px_44px_rgba(19,19,21,0.22)] sm:px-8 sm:py-9">
+        <span
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-1.5 bg-[linear-gradient(90deg,#e3b9df,#8aaddb)]"
+        />
+        <div className="flex flex-wrap items-start gap-4 sm:gap-5">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[linear-gradient(135deg,#e3b9df,#8aaddb)] text-[#131315] sm:h-16 sm:w-16">
+            <Zap className="h-8 w-8 sm:h-9 sm:w-9" />
+          </span>
+          <div className="min-w-0 flex-1 basis-64">
+            <p className="text-xs font-extrabold tracking-[0.18em] text-[#e3b9df] uppercase">
+              Quick random exam · Whole curriculum
+            </p>
+            <h2 className="mt-1.5 text-3xl leading-tight font-extrabold tracking-tight sm:text-4xl">
+              {EXAM_NAME}
+            </h2>
+            <p className="mt-2.5 max-w-2xl text-base leading-relaxed text-white/70">
+              One random question from every lesson, plus 3 extra —{" "}
+              {EXAM_SIZE} questions that cover the whole curriculum in one
+              fast run. Pick the correct last step, no hints and no peeking,
+              then review every answer. A new random mix every time.
+            </p>
+          </div>
+        </div>
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <span className="rounded-full bg-white/10 px-3.5 py-1.5 text-sm font-bold">
+            {EXAM_SIZE} questions
+          </span>
+          <span className="rounded-full bg-white/10 px-3.5 py-1.5 text-sm font-bold">
+            All {LESSONS.length} lessons
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-sm font-bold">
+            <Shuffle className="h-4 w-4 text-[#8aaddb]" /> Reshuffled every time
+          </span>
+          {examScores && (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#e3b9df] px-3.5 py-1.5 text-sm font-extrabold text-[#131315]">
+              <Trophy className="h-4 w-4" /> Best: {examScores.best}/{EXAM_SIZE}
+              <span className="font-bold text-[#131315]/60">
+                · Last: {examScores.last}/{EXAM_SIZE}
+              </span>
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onStartExam}
+          className="mt-6 flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-[linear-gradient(120deg,#e3b9df,#8aaddb)] px-6 text-lg font-extrabold text-[#131315] transition-opacity hover:opacity-90 sm:w-auto sm:min-w-72"
+        >
+          <Zap className="h-6 w-6" />
+          Start the exam
+          <ArrowRight className="h-5 w-5" />
+        </button>
+        <p className="mt-3.5 text-sm text-white/50">
+          Prefer to revise slowly? All {TOTAL_QUESTIONS} questions are still
+          below, lesson by lesson — the exam never changes your progress or
+          saved handwriting.
         </p>
       </section>
 
@@ -774,6 +1067,18 @@ const TUTORIAL_STEPS: {
       "Reset progress و How to use (الشرح ده) موجودين تحت في قائمة الدروس، والـ Reset بيمسح تقدمك وخط إيدك المحفوظ وبيرجع الموقع من الأول خالص زي أول مرة.",
     ],
   },
+  {
+    icon: Zap,
+    iconClass: "bg-[#f7eaf5] text-[#b04a9e]",
+    title: "امتحان Final Boss السريع",
+    body: "في أول الصفحة الرئيسية هتلاقي قسم كبير اسمه Final Boss — 20-Question Blitz: امتحان سريع 20 سؤال على المنهج كله.",
+    points: [
+      "بييجي سؤال عشوائي من كل درس من الـ 17 درس، و3 أسئلة زيادة عشوائية، وكل امتحان جديد بيتخلط من الأول فمفيش امتحانين زي بعض.",
+      "في الامتحان مفيش Hint ولا خطوات حل: بتحل على البورد وتختار الخطوة الأخيرة الصح، وفي مؤقّت بيعد وقتك.",
+      "لما تخلص دوس Finish exam هتطلعلك نتيجتك من 20 ومراجعة كل سؤال: اختيارك، والاختيار الصح، وخطوات الحل.",
+      "أحسن نتيجة ليك بتتحفظ وبتظهر على كارت الامتحان، والامتحان مش بيأثر على تقدمك في الدروس ولا خط إيدك المحفوظ.",
+    ],
+  },
 ];
 
 /* Small self-contained mock-UI visual for each tutorial step.
@@ -935,6 +1240,40 @@ function TutorialVisual({ step }: { step: number }) {
               ) : null}
             </div>
           ))}
+        </div>
+      </div>
+    );
+  }
+  if (step === 5) {
+    // Final Boss exam mock
+    return (
+      <div className={frame} aria-hidden="true" dir="ltr">
+        <div className="rounded-2xl bg-[#131315] p-4 text-white">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[linear-gradient(135deg,#e3b9df,#8aaddb)] text-[#131315]">
+              <Zap className="h-5 w-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-extrabold">
+                Final Boss — 20-Question Blitz
+              </span>
+              <span className="block text-[11px] text-white/55">
+                20 questions · all 17 lessons · random every time
+              </span>
+            </span>
+            <span className="rounded-full bg-[#e3b9df] px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap text-[#131315]">
+              Best: 16/20
+            </span>
+          </div>
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-white/15">
+            <div className="h-full w-[35%] rounded-full bg-[linear-gradient(90deg,#e3b9df,#8aaddb)]" />
+          </div>
+          <div className="mt-2 flex items-center justify-between text-[11px] font-bold text-white/60">
+            <span>Question 7 / 20</span>
+            <span className="inline-flex items-center gap-1 tabular-nums">
+              <Timer className="h-3.5 w-3.5" /> 4:32
+            </span>
+          </div>
         </div>
       </div>
     );
@@ -1409,6 +1748,466 @@ function QuestionView({
           menu.
         </p>
       )}
+    </div>
+  );
+}
+
+/* ---------------- Final Boss exam view ---------------- */
+
+function ExamView({
+  exam,
+  examScores,
+  boardEpoch,
+  onAnswer,
+  onIndex,
+  onFinish,
+  onNewExam,
+  onHome,
+}: {
+  exam: ExamState;
+  examScores: ExamScores | null;
+  boardEpoch: number;
+  onAnswer: (index: number, choice: number) => void;
+  onIndex: (index: number) => void;
+  onFinish: () => void;
+  onNewExam: () => void;
+  onHome: () => void;
+}) {
+  const [elapsed, setElapsed] = useState(0);
+  const [confirmFinish, setConfirmFinish] = useState(false);
+  const [gridOpen, setGridOpen] = useState(false);
+
+  // Timer counts up while the exam is active; no hard limit.
+  useEffect(() => {
+    if (exam.phase !== "active") return;
+    const tick = () => setElapsed((Date.now() - exam.startedAt) / 1000);
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [exam.phase, exam.startedAt]);
+
+  const answeredCount = exam.answers.filter((a) => a !== undefined).length;
+  // Recompute from the start time on every render too, so the timer is
+  // exact after answering/navigating even if interval ticks were
+  // throttled while the tab was in the background.
+  const displayElapsed =
+    exam.phase === "active"
+      ? Math.max(elapsed, (Date.now() - exam.startedAt) / 1000)
+      : elapsed;
+
+  if (exam.phase === "finished") {
+    const score = exam.items.reduce(
+      (n, item, i) => n + (exam.answers[i] === item.question.correct_index ? 1 : 0),
+      0,
+    );
+    const pct = Math.round((score / EXAM_SIZE) * 100);
+    const message =
+      score >= 18
+        ? "Final Boss defeated. The whole curriculum is yours — walk into the exam like you own it."
+        : score >= 15
+          ? "Very strong. A couple of slips between you and a perfect run — check them below."
+          : score >= 11
+            ? "Solid run. Review the misses below, then take another random exam."
+            : score >= 6
+              ? "Good start — the review below shows exactly which lessons need another pass."
+              : "Every boss takes a few attempts. Review each question below, revise those lessons, and run it again.";
+    return (
+      <div>
+        <section className="relative overflow-hidden rounded-3xl bg-[#131315] px-5 py-8 text-center text-white shadow-[0_16px_44px_rgba(19,19,21,0.22)] sm:px-8">
+          <span
+            aria-hidden="true"
+            className="absolute inset-x-0 top-0 h-1.5 bg-[linear-gradient(90deg,#e3b9df,#8aaddb)]"
+          />
+          <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[linear-gradient(135deg,#e3b9df,#8aaddb)] text-[#131315]">
+            <Trophy className="h-9 w-9" />
+          </span>
+          <p className="mt-4 text-xs font-extrabold tracking-[0.18em] text-[#e3b9df] uppercase">
+            {EXAM_NAME} — result
+          </p>
+          <p className="mt-2 text-6xl font-extrabold tracking-tight tabular-nums sm:text-7xl">
+            {score}
+            <span className="text-3xl text-white/40 sm:text-4xl"> / {EXAM_SIZE}</span>
+          </p>
+          <p className="mt-1 text-lg font-bold text-[#8aaddb]">{pct}%</p>
+          <p className="mx-auto mt-3 max-w-xl text-base leading-relaxed text-white/70">
+            {message}
+          </p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-sm font-bold tabular-nums">
+              <Timer className="h-4 w-4 text-[#8aaddb]" />{" "}
+              {formatElapsed(exam.finishedElapsed ?? displayElapsed)}
+            </span>
+            {examScores && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#e3b9df] px-3.5 py-1.5 text-sm font-extrabold text-[#131315]">
+                <Trophy className="h-4 w-4" /> Best: {examScores.best}/{EXAM_SIZE}
+              </span>
+            )}
+            <span className="rounded-full bg-white/10 px-3.5 py-1.5 text-sm font-bold">
+              {answeredCount} of {EXAM_SIZE} answered
+            </span>
+          </div>
+          <div className="mt-7 flex flex-col justify-center gap-3 sm:flex-row">
+            <button
+              type="button"
+              onClick={onNewExam}
+              className="inline-flex h-14 items-center justify-center gap-2.5 rounded-2xl bg-[linear-gradient(120deg,#e3b9df,#8aaddb)] px-7 text-base font-extrabold text-[#131315] transition-opacity hover:opacity-90"
+            >
+              <RotateCcw className="h-5 w-5" /> New random exam
+            </button>
+            <button
+              type="button"
+              onClick={onHome}
+              className="inline-flex h-14 items-center justify-center gap-2 rounded-2xl border border-white/25 px-7 text-base font-bold text-white hover:bg-white/10"
+            >
+              Back home
+            </button>
+          </div>
+        </section>
+
+        <h2 className="mt-9 flex items-center gap-2 text-lg font-bold">
+          <ListChecks className="h-5 w-5 text-[#2f5aa8]" /> Review your answers
+        </h2>
+        <div className="mt-4 space-y-4">
+          {exam.items.map((item, i) => {
+            const picked = exam.answers[i];
+            const correct = picked === item.question.correct_index;
+            const correctChoice =
+              item.question.last_step_choices[item.question.correct_index] ?? "";
+            const pickedChoice =
+              picked !== undefined
+                ? (item.question.last_step_choices[picked] ?? "")
+                : null;
+            return (
+              <section
+                key={`${item.question.id}-${i}`}
+                className="rounded-3xl bg-white p-5 shadow-[0_8px_30px_rgba(19,19,21,0.05)] sm:p-6"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-[#131315] px-3 py-1 text-xs font-extrabold text-white tabular-nums">
+                    Q{i + 1}
+                  </span>
+                  <span className="text-sm font-bold">{item.lesson.title}</span>
+                  <span className="rounded-full bg-[#f2f2f4] px-2.5 py-1 text-xs font-semibold text-[var(--dim)]">
+                    {item.question.source} · PDF p. {item.question.page}
+                  </span>
+                  <span
+                    className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold ${
+                      correct
+                        ? "bg-emerald-50 text-emerald-800"
+                        : "bg-red-50 text-red-800"
+                    }`}
+                  >
+                    {correct ? (
+                      <CircleCheck className="h-4 w-4" />
+                    ) : (
+                      <CircleX className="h-4 w-4" />
+                    )}
+                    {correct ? "Correct" : picked === undefined ? "No answer" : "Wrong"}
+                  </span>
+                </div>
+                <p className="mt-3 text-sm font-semibold">{item.question.instruction}</p>
+                <div className="mt-1.5">
+                  <Tex latex={item.question.prompt_latex} display />
+                </div>
+                <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
+                  <div
+                    className={`rounded-2xl border-2 px-4 py-3 ${
+                      correct
+                        ? "border-emerald-600 bg-emerald-50"
+                        : "border-red-300 bg-red-50"
+                    }`}
+                  >
+                    <p className="text-xs font-extrabold tracking-wider uppercase opacity-60">
+                      Your pick{picked !== undefined ? ` — ${LETTERS[picked]}` : ""}
+                    </p>
+                    {pickedChoice !== null ? (
+                      <span className="tex-choice mt-1 block overflow-hidden">
+                        <Tex latex={pickedChoice} fit />
+                      </span>
+                    ) : (
+                      <p className="mt-1 text-sm font-semibold">You left this one blank.</p>
+                    )}
+                  </div>
+                  <div className="rounded-2xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3">
+                    <p className="text-xs font-extrabold tracking-wider uppercase opacity-60">
+                      Correct last step — {LETTERS[item.question.correct_index]}
+                    </p>
+                    <span className="tex-choice mt-1 block overflow-hidden">
+                      <Tex latex={correctChoice} fit />
+                    </span>
+                  </div>
+                </div>
+                <details className="group mt-4">
+                  <summary className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-[var(--border)] bg-white px-4 py-2 text-sm font-bold hover:bg-[#e9eff9]">
+                    <Eye className="h-4 w-4 text-[#2f5aa8]" /> Solution steps
+                  </summary>
+                  <ol className="mt-3 space-y-2.5 rounded-2xl bg-[#e9eff9] px-5 py-4">
+                    {item.question.checkpoints.map((step, j) => (
+                      <li key={j} className="flex items-start gap-3">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white text-sm font-extrabold text-[#2f5aa8]">
+                          {j + 1}
+                        </span>
+                        <span className="min-w-0 flex-1 pt-0.5 text-[15px] leading-relaxed font-medium">
+                          <CheckpointText text={step} />
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="mt-3 rounded-2xl bg-[#131315] px-5 py-4 text-white">
+                    <p className="text-xs font-bold tracking-wider text-white/55 uppercase">
+                      Expected final form
+                    </p>
+                    <div className="mt-1.5 overflow-x-auto [&_.katex]:text-white">
+                      <Tex latex={item.question.expected_final_latex} display />
+                    </div>
+                  </div>
+                </details>
+              </section>
+            );
+          })}
+        </div>
+
+        <div className="mt-8 flex flex-col gap-3 pb-safe sm:flex-row">
+          <button
+            type="button"
+            onClick={onNewExam}
+            className="inline-flex h-14 flex-1 items-center justify-center gap-2.5 rounded-2xl bg-[#131315] px-7 text-base font-extrabold text-white"
+          >
+            <RotateCcw className="h-5 w-5" /> New random exam
+          </button>
+          <button
+            type="button"
+            onClick={onHome}
+            className="inline-flex h-14 flex-1 items-center justify-center gap-2 rounded-2xl border border-[var(--border)] bg-white px-7 text-base font-bold"
+          >
+            Back home
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const item = exam.items[exam.index] as ExamItem;
+  const { lesson, question } = item;
+  const picked = exam.answers[exam.index];
+  const unanswered = EXAM_SIZE - answeredCount;
+
+  return (
+    <div>
+      {/* Exam header */}
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="flex items-center gap-2 text-xs font-extrabold tracking-[0.16em] text-[#b04a9e] uppercase">
+          <Zap className="h-4 w-4" /> {EXAM_NAME}
+        </p>
+        <span className="ml-auto flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#131315] px-3 py-1 text-xs font-extrabold text-white tabular-nums">
+            <Timer className="h-3.5 w-3.5 text-[#8aaddb]" /> {formatElapsed(displayElapsed)}
+          </span>
+          <span className="rounded-full bg-white px-3 py-1 text-xs font-bold shadow-sm tabular-nums">
+            {answeredCount} / {EXAM_SIZE} answered
+          </span>
+        </span>
+      </div>
+      <div
+        className="mt-3 h-2 overflow-hidden rounded-full bg-[#e8e8ea]"
+        role="progressbar"
+        aria-valuenow={answeredCount}
+        aria-valuemin={0}
+        aria-valuemax={EXAM_SIZE}
+        aria-label="Exam questions answered"
+      >
+        <div
+          className="h-full rounded-full bg-[linear-gradient(90deg,#e3b9df,#8aaddb)] transition-all"
+          style={{ width: `${(answeredCount / EXAM_SIZE) * 100}%` }}
+        />
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        <p className="text-base font-extrabold tabular-nums">
+          Question {exam.index + 1} <span className="text-[var(--dim)]">/ {EXAM_SIZE}</span>
+        </p>
+        <span className="rounded-full bg-[#f7eaf5] px-3 py-1 text-xs font-bold">
+          {lesson.title}
+        </span>
+        <span className="rounded-full bg-[#e9eff9] px-3 py-1 text-xs font-bold">
+          {question.source} · PDF p. {question.page}
+        </span>
+      </div>
+
+      {/* Question */}
+      <section className="mt-4 rounded-3xl bg-white p-5 shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:p-7">
+        <p className="text-base font-semibold">{question.instruction}</p>
+        <div className="mt-3 text-[#131315]">
+          <Tex latex={question.prompt_latex} display className="text-lg sm:text-xl" />
+        </div>
+      </section>
+
+      {/* Working surface — exam-scoped board, so lesson handwriting is
+          never touched. */}
+      <section className="mt-5 rounded-3xl bg-white p-5 shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:p-7">
+        <h2 className="mb-4 flex items-center gap-2 text-lg font-bold">
+          <Tablet className="h-5 w-5 text-[#b04a9e]" /> Your steps — smart board
+        </h2>
+        <Board
+          key={`${exam.sessionId}-${question.id}`}
+          questionId={`exam-${exam.sessionId}-${question.id}`}
+          epoch={boardEpoch}
+        />
+      </section>
+
+      {/* Last-step choices — no feedback until you submit. */}
+      <section className="mt-5 rounded-3xl bg-white p-5 shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:p-7">
+        <h2 className="flex items-center gap-2 text-lg font-bold">
+          <ListChecks className="h-5 w-5 text-[#2f5aa8]" />
+          Which last step is correct?
+        </h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Pick the form your working should end with. You can change your pick
+          any time before you submit — results come at the end.
+        </p>
+        <div className="mt-4 grid gap-3">
+          {question.last_step_choices.map((choice, i) => {
+            const isPicked = picked === i;
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => onAnswer(exam.index, i)}
+                aria-pressed={isPicked}
+                aria-label={`Choice ${LETTERS[i]}`}
+                className={`flex items-start gap-3 rounded-2xl border-2 px-4 py-4 text-left transition-colors ${
+                  isPicked
+                    ? "border-[#131315] bg-[#f7eaf5]"
+                    : "border-[var(--border)] bg-white hover:border-[#8aaddb] hover:bg-[#fbfcfe]"
+                }`}
+              >
+                <span
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm font-extrabold ${
+                    isPicked ? "bg-[#131315] text-white" : "bg-[#f2f2f4]"
+                  }`}
+                >
+                  {LETTERS[i]}
+                </span>
+                <span className="tex-choice min-w-0 flex-1 overflow-hidden pt-1">
+                  <Tex latex={choice} fit />
+                </span>
+                {isPicked && <Check className="mt-1 h-5 w-5 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Question grid */}
+      {gridOpen && (
+        <section className="mt-5 rounded-3xl bg-white p-5 shadow-[0_10px_36px_rgba(19,19,21,0.06)]">
+          <p className="mb-3 text-xs font-semibold tracking-wider text-[var(--dim)] uppercase">
+            Jump to a question — filled = answered
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {exam.items.map((it, i) => {
+              const answered = exam.answers[i] !== undefined;
+              return (
+                <button
+                  key={`${it.question.id}-${i}`}
+                  type="button"
+                  onClick={() => onIndex(i)}
+                  aria-label={`Go to exam question ${i + 1}, ${it.lesson.title}${answered ? ", answered" : ", unanswered"}`}
+                  aria-current={i === exam.index ? "true" : undefined}
+                  className={`h-11 w-11 rounded-xl border text-sm font-bold tabular-nums ${
+                    answered
+                      ? "border-[#131315] bg-[#131315] text-white"
+                      : "border-[var(--border)] bg-white text-[#131315]"
+                  } ${i === exam.index ? "ring-2 ring-[#b04a9e] ring-offset-1" : ""}`}
+                >
+                  {i + 1}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Prev / next / finish */}
+      <nav aria-label="Exam navigation" className="mt-6 flex items-center gap-3">
+        <button
+          type="button"
+          onClick={() => onIndex(exam.index - 1)}
+          disabled={exam.index === 0}
+          className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl border border-[var(--border)] bg-white px-4 text-sm font-bold disabled:opacity-35 sm:flex-none sm:px-6"
+        >
+          <ChevronLeft className="h-5 w-5" /> Previous
+        </button>
+        <button
+          type="button"
+          onClick={() => setGridOpen((v) => !v)}
+          aria-expanded={gridOpen}
+          className="inline-flex h-12 items-center justify-center gap-2 rounded-2xl border border-[var(--border)] bg-white px-4 text-sm font-bold hover:bg-[#e9eff9] sm:px-5"
+        >
+          <LayoutGrid className="h-4 w-4 text-[#2f5aa8]" />
+          <span className="hidden sm:inline">All questions</span>
+          <span className="tabular-nums sm:hidden">
+            {exam.index + 1}/{EXAM_SIZE}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onIndex(exam.index + 1)}
+          disabled={exam.index === EXAM_SIZE - 1}
+          className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#131315] px-4 text-sm font-bold text-white disabled:opacity-35 sm:ml-auto sm:flex-none sm:px-6"
+        >
+          {exam.index === EXAM_SIZE - 1 ? "Last question" : "Next question"}
+          <ChevronRight className="h-5 w-5" />
+        </button>
+      </nav>
+
+      <div className="mt-4 pb-safe">
+        {confirmFinish ? (
+          <div
+            role="alertdialog"
+            aria-label="Submit exam with unanswered questions"
+            className="rounded-3xl border-2 border-[#e3b9df] bg-[#f7eaf5] p-5"
+          >
+            <p className="flex items-start gap-2 text-base font-extrabold">
+              <CircleAlert className="mt-0.5 h-5 w-5 shrink-0 text-[#b04a9e]" />
+              You still have {unanswered} unanswered{" "}
+              {unanswered === 1 ? "question" : "questions"}.
+            </p>
+            <p className="mt-1.5 text-sm leading-relaxed text-[#131315]/70">
+              Submit now and they count as wrong, or keep going and answer
+              them first.
+            </p>
+            <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
+              <button
+                type="button"
+                onClick={() => setConfirmFinish(false)}
+                className="inline-flex h-12 flex-1 items-center justify-center rounded-2xl bg-[#131315] px-6 text-sm font-extrabold text-white"
+              >
+                Keep going
+              </button>
+              <button
+                type="button"
+                onClick={() => onFinish()}
+                className="inline-flex h-12 flex-1 items-center justify-center rounded-2xl border-2 border-[#131315] bg-white px-6 text-sm font-extrabold"
+              >
+                Submit anyway
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => (unanswered > 0 ? setConfirmFinish(true) : onFinish())}
+            className="flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-[linear-gradient(120deg,#e3b9df,#8aaddb)] px-6 text-lg font-extrabold text-[#131315] transition-opacity hover:opacity-90"
+          >
+            <Flag className="h-6 w-6" />
+            Finish exam
+            <span className="text-sm font-bold text-[#131315]/60 tabular-nums">
+              {answeredCount}/{EXAM_SIZE} answered
+            </span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }
