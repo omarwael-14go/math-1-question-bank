@@ -1,0 +1,117 @@
+/* Inter (variable) comes from the @fontsource-variable/inter npm package,
+   imported in main.tsx — self-hosted by the build, no external requests. */
+@import "tailwindcss";
+
+/* Safe-area padding utilities (notch / home-indicator insets). */
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #f8f8f8;
+  --surface: #ffffff;
+  --text: #131315;
+  --dim: #6d6d74;
+  --border: #e8e8ea;
+  --accent: #131315;
+  --on-accent: #ffffff;
+  --pink: #e3b9df;
+  --pink-soft: #f7eaf5;
+  --blue: #8aaddb;
+  --blue-soft: #e9eff9;
+  --ink: #131315;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+html, body {
+  font-family: var(--font-sans);
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* KaTeX sizing inside cards */
+.tex-display .katex-display { margin: 0; padding: 0.15em 0; }
+.tex-display .katex { font-size: 1.28em; }
+.tex-choice .katex { font-size: 1.18em; }
+.tex-inline .katex { font-size: 1.02em; }
+.katex { text-rendering: optimizeLegibility; }
+
+/* Long expressions that cannot shrink readably scroll inside their
+   card (see Tex.tsx). Left-align display math so its start is visible
+   and the overflow is reachable by scrolling right. */
+[data-tex-scroll="true"] {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(138, 173, 219, 0.8) transparent;
+  padding-bottom: 6px;
+}
+[data-tex-scroll="true"]::-webkit-scrollbar { height: 6px; }
+[data-tex-scroll="true"]::-webkit-scrollbar-thumb {
+  background: rgba(138, 173, 219, 0.8);
+  border-radius: 999px;
+}
+[data-tex-scroll="true"] .katex-display > .katex { text-align: left; }
+
+/* Smart-board paper backgrounds */
+.board-grid {
+  background-color: #ffffff;
+  background-image:
+    linear-gradient(to right, rgba(138, 173, 219, 0.22) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(138, 173, 219, 0.22) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+.board-lined {
+  background-color: #ffffff;
+  background-image: linear-gradient(to bottom, transparent 35px, rgba(138, 173, 219, 0.45) 36px);
+  background-size: 100% 36px;
+}
+.board-plain { background-color: #ffffff; }
+
+/* First-visit splash loading bar: fills over the splash's 2 seconds. */
+@keyframes splash-fill {
+  from { width: 0%; }
+  to { width: 100%; }
+}
+.splash-bar {
+  animation: splash-fill 2s linear forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-bar { animation: none; width: 100%; }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
