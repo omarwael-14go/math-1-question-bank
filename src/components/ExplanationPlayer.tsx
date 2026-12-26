@@ -6,9 +6,20 @@ import type { Explanation } from "../data/explanations";
 /**
  * Whiteboard explanation player (pilot): a big "Watch explanation"
  * button expands an inline board where each solution line is written
- * in exactly when its Egyptian Arabic narration segment starts.
- * One audio segment per step keeps writing and voice in sync by
- * construction — lines never appear on an evenly-spread timer.
+ * in exactly when its narration segment starts. Narration style:
+ * Egyptian colloquial explanation with math terms and numbers spoken
+ * in English ("هنعمل derivative للـ function دي"). One audio segment
+ * per step keeps writing and voice in sync by construction — lines
+ * never appear on an evenly-spread timer.
+ *
+ * Segment chaining: a single <audio> element plays the playlist,
+ * advancing on `ended`. A new segment's src is only played after its
+ * `canplay` event — calling play() while the previous segment's
+ * metadata was still loaded (readyState race) got the promise
+ * rejected and playback stalled at every step boundary. The next
+ * segment is preloaded in a throwaway Audio() so the handoff is
+ * instant, and a load token makes stale async callbacks no-ops when
+ * the user seeks/pauses/closes mid-load.
  */
 export function ExplanationPlayer({ explanation }: { explanation: Explanation }) {
   const steps = explanation.steps;
@@ -34,29 +45,76 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
   const boardRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef({ segment, playing, speed });
   stateRef.current = { segment, playing, speed };
+  // Which segment index the <audio> element currently holds (-1 = none),
+  // and a token bumped on every load/pause/close so callbacks from a
+  // superseded load never start playback the user no longer wants.
+  const loadedIndexRef = useRef(-1);
+  const loadTokenRef = useRef(0);
+  const preloadRef = useRef<HTMLAudioElement | null>(null);
 
   const globalTime = finished ? total : (offsets[segment] ?? 0) + segTime;
+
+  /** Warm the next segment's decode so the ended→next handoff is instant. */
+  const preloadNext = (index: number) => {
+    const next = steps[index + 1];
+    if (!next) return;
+    if (!preloadRef.current) preloadRef.current = new Audio();
+    if (preloadRef.current.src !== next.audio) {
+      preloadRef.current.preload = "auto";
+      preloadRef.current.src = next.audio;
+    }
+  };
+
+  const startPlayback = (audio: HTMLAudioElement, token: number) => {
+    audio.playbackRate = stateRef.current.speed;
+    const attempt = audio.play();
+    if (attempt) {
+      attempt.catch(() => {
+        // A play() interrupted by a newer load/seek is expected; only
+        // surface a real failure (and only if still the current load).
+        if (loadTokenRef.current === token) setPlaying(false);
+      });
+    }
+    setPlaying(true);
+  };
 
   const loadSegment = (index: number, autoplay: boolean, at = 0) => {
     const audio = audioRef.current;
     const step = steps[index];
     if (!audio || !step) return;
+    const token = ++loadTokenRef.current;
     setSegment(index);
     setFinished(false);
     setSegTime(at);
-    if (audio.src !== step.audio) audio.src = step.audio;
-    audio.playbackRate = stateRef.current.speed;
-    const start = () => {
-      if (at > 0) audio.currentTime = at;
-      if (autoplay) {
-        void audio.play().catch(() => setPlaying(false));
-        setPlaying(true);
-      } else {
+    preloadNext(index);
+
+    if (loadedIndexRef.current === index && audio.readyState >= 1) {
+      // Same segment already loaded: just reposition.
+      if (Math.abs(audio.currentTime - at) > 0.05) audio.currentTime = at;
+      if (autoplay) startPlayback(audio, token);
+      else {
+        audio.pause();
         setPlaying(false);
       }
+      return;
+    }
+
+    loadedIndexRef.current = index;
+    audio.src = step.audio;
+    audio.load();
+    // Wait for THIS segment to be playable before seeking/playing.
+    // (The old code checked readyState synchronously after changing
+    // src, saw the previous segment's metadata, called play() into a
+    // half-loaded element, the promise rejected, and playback died
+    // at every step boundary.)
+    const onCanPlay = () => {
+      if (loadTokenRef.current !== token) return;
+      if (at > 0) audio.currentTime = at;
+      if (autoplay) startPlayback(audio, token);
+      else setPlaying(false);
     };
-    if (audio.readyState >= 1) start();
-    else audio.addEventListener("loadedmetadata", start, { once: true });
+    audio.addEventListener("canplay", onCanPlay, { once: true });
+    if (autoplay) setPlaying(true);
   };
 
   const togglePlay = () => {
@@ -67,16 +125,13 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
       return;
     }
     if (playing) {
+      loadTokenRef.current++;
       audio.pause();
       setPlaying(false);
+    } else if (loadedIndexRef.current !== segment || audio.readyState < 1) {
+      loadSegment(segment, true, segTime);
     } else {
-      if (!audio.src) {
-        loadSegment(segment, true);
-        return;
-      }
-      audio.playbackRate = speed;
-      void audio.play().catch(() => setPlaying(false));
-      setPlaying(true);
+      startPlayback(audio, loadTokenRef.current);
     }
   };
 
@@ -99,6 +154,7 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
   };
 
   const close = () => {
+    loadTokenRef.current++;
     audioRef.current?.pause();
     setPlaying(false);
     setOpen(false);
@@ -116,7 +172,14 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
   }, [segment, open]);
 
   // Pause when the question changes / component unmounts.
-  useEffect(() => () => audioRef.current?.pause(), []);
+  useEffect(
+    () => () => {
+      loadTokenRef.current++;
+      audioRef.current?.pause();
+      if (preloadRef.current) preloadRef.current.src = "";
+    },
+    [],
+  );
 
   const fmt = (s: number) =>
     `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -129,6 +192,7 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
         onTimeUpdate={(e) => setSegTime(e.currentTarget.currentTime)}
         onEnded={() => {
           const { segment: cur } = stateRef.current;
+          if (loadedIndexRef.current !== cur) return;
           if (cur < steps.length - 1) loadSegment(cur + 1, true);
           else {
             setPlaying(false);
