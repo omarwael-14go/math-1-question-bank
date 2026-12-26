@@ -27,6 +27,8 @@ import {
 import { BANK, LESSONS, TOTAL_QUESTIONS, type Lesson, type Question } from "./data/bank";
 import { Tex } from "./components/Tex";
 import { Board } from "./components/Board";
+import { ExplanationPlayer } from "./components/ExplanationPlayer";
+import { EXPLANATIONS } from "./data/explanations";
 import {
   clearAllHandwriting,
   handwritingEpoch,
@@ -1474,6 +1476,7 @@ function QuestionView({
   const [stepsShown, setStepsShown] = useState(0);
   const [selfAssessed, setSelfAssessed] = useState<"match" | "mistake" | null>(null);
 
+  const explanation = EXPLANATIONS[question.id];
   const total = lesson.questions.length;
   const pickedCorrect = picked !== undefined && picked === question.correct_index;
   const pickedWrong = picked !== undefined && picked !== question.correct_index;
@@ -1530,6 +1533,9 @@ function QuestionView({
         <div className="mt-3 text-[#131315]">
           <Tex latex={question.prompt_latex} display className="text-lg sm:text-xl" />
         </div>
+        {explanation && (
+          <ExplanationPlayer key={question.id} explanation={explanation} />
+        )}
         <div className="mt-5 flex flex-wrap gap-2">
           <button
             type="button"

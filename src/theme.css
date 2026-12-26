@@ -115,3 +115,14 @@ html, body {
     min-height: 2rem;
   }
 }
+
+/* Explanation player: newest board line writes in left-to-right,
+   like a marker, when its narration segment starts. */
+@keyframes expl-write-in {
+  from { clip-path: inset(-10% 100% -10% 0); opacity: 0.4; }
+  to { clip-path: inset(-10% 0 -10% 0); opacity: 1; }
+}
+.expl-write-in { animation: expl-write-in 0.9s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .expl-write-in { animation: none; }
+}
