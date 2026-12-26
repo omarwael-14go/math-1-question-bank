@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Maximize, Pause, Play, RotateCcw, X } from "lucide-react";
+import { Loader2, Maximize, Pause, Play, RotateCcw, X } from "lucide-react";
 import { Tex } from "./Tex";
 import type { Explanation } from "../data/explanations";
 
@@ -21,8 +21,21 @@ import type { Explanation } from "../data/explanations";
  * instant, and a load token makes stale async callbacks no-ops when
  * the user seeks/pauses/closes mid-load.
  */
-export function ExplanationPlayer({ explanation }: { explanation: Explanation }) {
-  const steps = explanation.steps;
+export function ExplanationPlayer({
+  explanation,
+  questionId,
+  totalHint,
+}: {
+  /** Embedded explanation (pilot 3). Omit for lazy-loaded ones. */
+  explanation?: Explanation;
+  /** Lazy mode: fetch explanations/<questionId>.json on first open. */
+  questionId?: string;
+  totalHint?: number;
+}) {
+  const [loaded, setLoaded] = useState<Explanation | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const steps = (loaded ?? explanation)?.steps ?? [];
   const offsets = useMemo(() => {
     const out: number[] = [];
     let acc = 0;
@@ -32,9 +45,13 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
     }
     return out;
   }, [steps]);
-  const total = (offsets[offsets.length - 1] ?? 0) + (steps[steps.length - 1]?.duration ?? 0);
+  const total =
+    steps.length > 0
+      ? (offsets[offsets.length - 1] ?? 0) + (steps[steps.length - 1]?.duration ?? 0)
+      : (totalHint ?? 0);
 
   const [open, setOpen] = useState(false);
+  const pendingPlayRef = useRef(false);
   const [segment, setSegment] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [finished, setFinished] = useState(false);
@@ -51,6 +68,7 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
   const loadedIndexRef = useRef(-1);
   const loadTokenRef = useRef(0);
   const preloadRef = useRef<HTMLAudioElement | null>(null);
+  const loadSegmentRef = useRef<(i: number, a: boolean, at?: number) => void>(() => {});
 
   const globalTime = finished ? total : (offsets[segment] ?? 0) + segTime;
 
@@ -117,6 +135,8 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
     if (autoplay) setPlaying(true);
   };
 
+  loadSegmentRef.current = loadSegment;
+
   const togglePlay = () => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -165,6 +185,39 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
     if (el && document.fullscreenEnabled) void el.requestFullscreen().catch(() => {});
   };
 
+  // Lazy explanations: fetch the per-question JSON once, on first open.
+  const ensureLoaded = async (): Promise<boolean> => {
+    if (steps.length > 0) return true;
+    if (!questionId) return false;
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const base = import.meta.env.BASE_URL || "/";
+      const res = await fetch(`${base}explanations/${questionId}.json`);
+      if (!res.ok) throw new Error(String(res.status));
+      const doc = (await res.json()) as Explanation;
+      if (!doc.steps?.length) throw new Error("empty");
+      setLoaded(doc);
+      return true;
+    } catch {
+      setLoadError(true);
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (loaded && pendingPlayRef.current) {
+      pendingPlayRef.current = false;
+      setOpen(true);
+      // steps state updates this render; loadSegment reads steps closure,
+      // so defer to next tick when the new steps are in scope.
+      const t = setTimeout(() => loadSegmentRef.current(0, true), 0);
+      return () => clearTimeout(t);
+    }
+  }, [loaded]);
+
   // Keep the newest board line in view as steps are written.
   useEffect(() => {
     const board = boardRef.current;
@@ -203,19 +256,28 @@ export function ExplanationPlayer({ explanation }: { explanation: Explanation })
       {!open ? (
         <button
           type="button"
-          onClick={() => {
-            setOpen(true);
-            loadSegment(0, true);
+          onClick={async () => {
+            if (steps.length > 0) {
+              setOpen(true);
+              loadSegment(0, true);
+            } else {
+              pendingPlayRef.current = true;
+              if (!(await ensureLoaded())) pendingPlayRef.current = false;
+            }
           }}
           aria-expanded={false}
           className="flex w-full items-center gap-4 rounded-2xl bg-[#131315] px-5 py-4 text-left text-white shadow-[0_12px_30px_rgba(19,19,21,0.25)] transition-transform active:scale-[0.99]"
         >
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[#e3b9df] text-[#131315]">
-            <Play className="ml-0.5 h-6 w-6 fill-current" />
+            {loading ? (
+              <Loader2 className="h-6 w-6 animate-spin" />
+            ) : (
+              <Play className="ml-0.5 h-6 w-6 fill-current" />
+            )}
           </span>
           <span className="min-w-0 flex-1">
             <span className="block text-base font-extrabold whitespace-nowrap sm:text-lg">
-              Watch explanation
+              {loading ? "Loading explanation…" : loadError ? "Tap to retry explanation" : "Watch explanation"}
             </span>
             <span dir="rtl" lang="ar" className="block text-left text-sm font-semibold whitespace-nowrap text-white/75">
               شرح فيديو بالعامية المصرية

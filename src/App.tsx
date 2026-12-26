@@ -29,6 +29,7 @@ import { Tex } from "./components/Tex";
 import { Board } from "./components/Board";
 import { ExplanationPlayer } from "./components/ExplanationPlayer";
 import { EXPLANATIONS } from "./data/explanations";
+import { EXPLANATION_TOTALS } from "./data/explanation-manifest";
 import {
   clearAllHandwriting,
   handwritingEpoch,
@@ -1533,9 +1534,15 @@ function QuestionView({
         <div className="mt-3 text-[#131315]">
           <Tex latex={question.prompt_latex} display className="text-lg sm:text-xl" />
         </div>
-        {explanation && (
+        {explanation ? (
           <ExplanationPlayer key={question.id} explanation={explanation} />
-        )}
+        ) : EXPLANATION_TOTALS[question.id] ? (
+          <ExplanationPlayer
+            key={question.id}
+            questionId={question.id}
+            totalHint={EXPLANATION_TOTALS[question.id]}
+          />
+        ) : null}
         <div className="mt-5 flex flex-wrap gap-2">
           <button
             type="button"
