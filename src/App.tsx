@@ -4,18 +4,22 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   CircleX,
   Eye,
+  FileText,
   Flag,
+  Folder,
   LayoutGrid,
   Lightbulb,
   ListChecks,
   Menu,
   PenLine,
+  Play,
   RotateCcw,
   Shuffle,
   SkipForward,
@@ -38,9 +42,6 @@ import {
 // "Omar Design" version to "Omar Software Eng." Self-hosted with a
 // transparent background so it blends into the site palette.
 import { omarLogo, omarLogoMarkWhite, omarLogoWhite } from "./assets/logos";
-// White version for dark surfaces (sidebar, splash): white frame + text,
-// pink M / blue R, transparent — sits directly on the dark background,
-// no white chip behind it.
 
 
 interface Progress {
@@ -132,6 +133,31 @@ function loadSaved(): SavedState {
 }
 
 const LETTERS = ["A", "B", "C", "D"];
+
+/* Last year's final exam is featured at the top, outside the course
+   lessons folder; the 17 course lessons live inside the folder. */
+const FEATURED_LESSON = LESSONS.find((l) => l.id === "final-exam") ?? null;
+const COURSE_LESSONS = LESSONS.filter((l) => l.id !== "final-exam");
+const COURSE_QUESTIONS = COURSE_LESSONS.reduce((n, l) => n + l.questions.length, 0);
+const FEATURED_POINTS =
+  FEATURED_LESSON?.questions.reduce((n, q) => n + (q.points ?? 0), 0) ?? 0;
+
+/* The Watch explanation player for one question — embedded pilot data
+   or the lazy per-question JSON. Keyed by question id so it resets
+   whenever the question changes (lessons, Final Boss, review). */
+function QuestionExplanation({ questionId }: { questionId: string }) {
+  const explanation = EXPLANATIONS[questionId];
+  if (explanation) {
+    return <ExplanationPlayer key={questionId} explanation={explanation} />;
+  }
+  const total = EXPLANATION_TOTALS[questionId];
+  if (total) {
+    return (
+      <ExplanationPlayer key={questionId} questionId={questionId} totalHint={total} />
+    );
+  }
+  return null;
+}
 
 /* ---------------- Final Boss — 20-Question Blitz ----------------
    A quick random exam over the whole curriculum: one random question
@@ -403,6 +429,7 @@ export function App() {
 
   const sidebar = (
     <Sidebar
+      view={view}
       currentLessonId={lesson.id}
       done={progress.done}
       doneCount={doneCount}
@@ -565,6 +592,7 @@ export function App() {
 /* ---------------- Sidebar ---------------- */
 
 function Sidebar({
+  view,
   currentLessonId,
   done,
   doneCount,
@@ -575,6 +603,7 @@ function Sidebar({
   onResetProgress,
   onHowToUse,
 }: {
+  view: "home" | "question" | "exam";
   currentLessonId: string;
   done: Record<string, boolean>;
   doneCount: number;
@@ -586,7 +615,24 @@ function Sidebar({
   onHowToUse: () => void;
 }) {
   const [confirmReset, setConfirmReset] = useState(false);
+  // Course lessons live in a collapsible folder; it opens by itself
+  // when you are inside a course lesson, and can be closed any time.
+  const [folderOpen, setFolderOpen] = useState(
+    view === "question" && currentLessonId !== "final-exam",
+  );
+  useEffect(() => {
+    if (view === "question" && currentLessonId !== "final-exam") {
+      setFolderOpen(true);
+    }
+  }, [view, currentLessonId]);
   const pct = Math.round((doneCount / TOTAL_QUESTIONS) * 100);
+  const featuredDone = FEATURED_LESSON
+    ? FEATURED_LESSON.questions.filter((q) => done[q.id]).length
+    : 0;
+  const courseDone = COURSE_LESSONS.reduce(
+    (n, l) => n + l.questions.filter((q) => done[q.id]).length,
+    0,
+  );
   return (
     <div className="flex h-full flex-col bg-[#131315] text-white">
       <div className="px-5 pt-safe">
@@ -657,14 +703,70 @@ function Sidebar({
             Start the exam <ArrowRight className="h-4 w-4" />
           </span>
         </button>
+        {FEATURED_LESSON && (
+          <button
+            type="button"
+            onClick={() => onOpenLesson(FEATURED_LESSON.id)}
+            aria-current={
+              view === "question" && currentLessonId === FEATURED_LESSON.id
+                ? "true"
+                : undefined
+            }
+            className={`mt-3 w-full rounded-2xl border p-4 text-left transition-colors ${
+              view === "question" && currentLessonId === FEATURED_LESSON.id
+                ? "border-white bg-white text-[#131315]"
+                : "border-[#e3b9df]/45 bg-[#e3b9df]/10 text-white hover:bg-[#e3b9df]/20"
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <FileText className="h-5 w-5 shrink-0 text-[#e3b9df]" />
+              <span
+                dir="rtl"
+                lang="ar"
+                className="min-w-0 flex-1 text-left text-base leading-tight font-extrabold"
+              >
+                {FEATURED_LESSON.title}
+              </span>
+            </span>
+            <span
+              className={`mt-1.5 block text-xs leading-relaxed font-semibold ${
+                view === "question" && currentLessonId === FEATURED_LESSON.id
+                  ? "text-[#6d6d74]"
+                  : "text-white/60"
+              }`}
+            >
+              Fall 2025 · {FEATURED_LESSON.questions.length} questions ·{" "}
+              {FEATURED_POINTS} points · {featuredDone}/
+              {FEATURED_LESSON.questions.length} done
+            </span>
+          </button>
+        )}
       </div>
 
       <nav aria-label="Lessons" className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
-        <p className="px-2 pt-1 pb-2 text-[11px] font-bold tracking-[0.16em] text-white/40 uppercase">
-          Lessons
-        </p>
-        <ul className="space-y-1">
-          {LESSONS.map((l, i) => {
+        <button
+          type="button"
+          onClick={() => setFolderOpen((v) => !v)}
+          aria-expanded={folderOpen}
+          aria-label="Course lessons folder"
+          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left hover:bg-white/[0.07]"
+        >
+          <Folder className="h-5 w-5 shrink-0 text-[#8aaddb]" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-extrabold">Course lessons</span>
+            <span className="block text-xs text-white/45">
+              {COURSE_LESSONS.length} lessons · {courseDone}/{COURSE_QUESTIONS} done
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-5 w-5 shrink-0 text-white/50 transition-transform ${
+              folderOpen ? "rotate-180" : ""
+            }`}
+          />
+        </button>
+        {folderOpen && (
+        <ul className="mt-1 space-y-1">
+          {COURSE_LESSONS.map((l, i) => {
             const doneInLesson = l.questions.filter((q) => done[q.id]).length;
             const active = l.id === currentLessonId;
             return (
@@ -704,6 +806,7 @@ function Sidebar({
             );
           })}
         </ul>
+        )}
       </nav>
 
       <div className="border-t border-white/10 px-5 py-4 pb-safe">
@@ -782,6 +885,17 @@ function Home({
   onContinue: () => void;
 }) {
   const pct = Math.round((doneCount / TOTAL_QUESTIONS) * 100);
+  // Course lessons sit in a folder that starts closed, so the top of
+  // the page stays Final Boss + last year's final exam.
+  const [folderOpen, setFolderOpen] = useState(false);
+  const featuredDone = FEATURED_LESSON
+    ? FEATURED_LESSON.questions.filter((q) => done[q.id]).length
+    : 0;
+  const courseDone = COURSE_LESSONS.reduce(
+    (n, l) => n + l.questions.filter((q) => done[q.id]).length,
+    0,
+  );
+  const coursePct = Math.round((courseDone / COURSE_QUESTIONS) * 100);
   return (
     <div>
       {/* Hero: Omar's logo front and center, in the site's own design. */}
@@ -809,9 +923,9 @@ function Home({
         </p>
         <p className="mx-auto mt-3 max-w-2xl text-base text-[var(--dim)]">
           Every question, lesson by lesson — all the worked examples and problems
-          from the course notes, in order. Write your steps on the smart board,
-          compare them with the solution steps, and use the last-step choices
-          for a quick self-test.
+          from the course notes, in order, plus last year's final exam right at
+          the top. Write your steps on the smart board, compare them with the
+          solution steps, and watch the video explanation for every question.
         </p>
       </section>
 
@@ -833,10 +947,12 @@ function Home({
               {EXAM_NAME}
             </h2>
             <p className="mt-2.5 max-w-2xl text-base leading-relaxed text-white/70">
-              One random question from every lesson, plus 3 extra —{" "}
+              One random question from every lesson, plus 2 extra —{" "}
               {EXAM_SIZE} questions that cover the whole curriculum in one
-              fast run. Pick the correct last step, no hints and no peeking,
-              then review every answer. A new random mix every time.
+              fast run. Pick the correct last step, and if you get stuck the
+              video explanation for that exact question is right there —
+              during the exam and in the review after you submit. A new
+              random mix every time.
             </p>
           </div>
         </div>
@@ -849,6 +965,10 @@ function Home({
           </span>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-sm font-bold">
             <Shuffle className="h-4 w-4 text-[#8aaddb]" /> Reshuffled every time
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-sm font-bold">
+            <Play className="h-4 w-4 text-[#e3b9df]" /> Video explanation on
+            every question
           </span>
           {examScores && (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#e3b9df] px-3.5 py-1.5 text-sm font-extrabold text-[#131315]">
@@ -869,11 +989,81 @@ function Home({
           <ArrowRight className="h-5 w-5" />
         </button>
         <p className="mt-3.5 text-sm text-white/50">
-          Prefer to revise slowly? All {TOTAL_QUESTIONS} questions are still
-          below, lesson by lesson — the exam never changes your progress or
-          saved handwriting.
+          Prefer to revise slowly? Last year's final exam and all{" "}
+          {TOTAL_QUESTIONS} questions are below, lesson by lesson — the exam
+          never changes your progress or saved handwriting.
         </p>
       </section>
+
+      {/* Last year's final exam: featured right under the Final Boss,
+          outside the course-lessons folder. */}
+      {FEATURED_LESSON && (
+        <section className="relative mt-7 overflow-hidden rounded-3xl border-2 border-[#e3b9df] bg-white px-5 py-7 shadow-[0_16px_44px_rgba(176,74,158,0.14)] sm:px-8 sm:py-8">
+          <span
+            aria-hidden="true"
+            className="absolute inset-x-0 top-0 h-1.5 bg-[linear-gradient(90deg,#e3b9df,#8aaddb)]"
+          />
+          <div className="flex flex-wrap items-start gap-4 sm:gap-5">
+            <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[#f7eaf5] text-[#b04a9e] sm:h-16 sm:w-16">
+              <FileText className="h-8 w-8 sm:h-9 sm:w-9" />
+            </span>
+            <div className="min-w-0 flex-1 basis-64">
+              <p className="text-xs font-extrabold tracking-[0.18em] text-[#b04a9e] uppercase">
+                Last year's final exam · Fall 2025
+              </p>
+              <h2
+                dir="rtl"
+                lang="ar"
+                className="mt-1.5 text-left text-3xl leading-tight font-extrabold tracking-tight sm:text-4xl"
+              >
+                {FEATURED_LESSON.title}
+              </h2>
+              <p className="mt-2.5 max-w-2xl text-base leading-relaxed text-[var(--dim)]">
+                The complete final exam from last year — 6 questions,{" "}
+                {FEATURED_LESSON.questions.length} parts, {FEATURED_POINTS}{" "}
+                points. Solve each part on the smart board, compare with the
+                solution steps, and watch the video explanation for every
+                part.
+              </p>
+            </div>
+          </div>
+          <div className="mt-5 flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-[#f7eaf5] px-3.5 py-1.5 text-sm font-bold">
+              {FEATURED_LESSON.questions.length} questions
+            </span>
+            <span className="rounded-full bg-[#e9eff9] px-3.5 py-1.5 text-sm font-bold">
+              {FEATURED_POINTS} points
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#f2f2f4] px-3.5 py-1.5 text-sm font-bold">
+              <Play className="h-4 w-4 text-[#b04a9e]" /> Video for every part
+            </span>
+            {featuredDone > 0 && (
+              <span className="rounded-full bg-emerald-50 px-3.5 py-1.5 text-sm font-extrabold text-emerald-800">
+                {featuredDone}/{FEATURED_LESSON.questions.length} done
+              </span>
+            )}
+          </div>
+          <div className="mt-4 h-2 overflow-hidden rounded-full bg-[#eeeeF0]">
+            <div
+              className="h-full rounded-full bg-[#e3b9df] transition-all"
+              style={{
+                width: `${Math.round(
+                  (featuredDone / FEATURED_LESSON.questions.length) * 100,
+                )}%`,
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenLesson(FEATURED_LESSON.id)}
+            className="mt-6 flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-[#131315] px-6 text-lg font-extrabold text-white transition-opacity hover:opacity-90 sm:w-auto sm:min-w-72"
+          >
+            <FileText className="h-6 w-6 text-[#e3b9df]" />
+            {featuredDone > 0 ? "Continue the exam questions" : "Start the exam questions"}
+            <ArrowRight className="h-5 w-5" />
+          </button>
+        </section>
+      )}
 
       <div className="mt-7 grid gap-4 sm:grid-cols-3">
         <div className="rounded-3xl bg-[#131315] p-5 text-white">
@@ -893,7 +1083,8 @@ function Home({
           </p>
           <p className="mt-1.5 text-3xl font-extrabold">{LESSONS.length}</p>
           <p className="mt-2 text-xs text-[var(--dim)]">
-            Differentiation through integration, in course order.
+            {COURSE_LESSONS.length} course lessons in the folder below, plus
+            last year's final exam up top.
           </p>
         </div>
         <button
@@ -912,11 +1103,46 @@ function Home({
         </button>
       </div>
 
-      <h2 className="mt-10 flex items-center gap-2 text-lg font-bold">
-        <BookOpen className="h-5 w-5 text-[#2f5aa8]" /> Lessons
-      </h2>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        {LESSONS.map((l, i) => {
+      {/* Course lessons folder: closed by default, one tap to open. */}
+      <section className="mt-10 overflow-hidden rounded-3xl bg-white shadow-[0_10px_36px_rgba(19,19,21,0.06)]">
+        <button
+          type="button"
+          onClick={() => setFolderOpen((v) => !v)}
+          aria-expanded={folderOpen}
+          aria-label="Course lessons folder"
+          className="flex w-full items-center gap-4 px-5 py-5 text-left hover:bg-[#fbfcfe] sm:px-6"
+        >
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#e9eff9] text-[#2f5aa8]">
+            <Folder className="h-6 w-6" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2 text-lg font-extrabold">
+              Course lessons
+              <span className="shrink-0 rounded-full bg-[#e9eff9] px-2.5 py-0.5 text-xs font-extrabold whitespace-nowrap text-[#2f5aa8]">
+                {COURSE_LESSONS.length} lessons
+              </span>
+            </span>
+            <span className="mt-0.5 block text-sm text-[var(--dim)]">
+              {COURSE_QUESTIONS} questions · {courseDone} done ({coursePct}%)
+              {" — "}
+              {folderOpen ? "tap to close the folder" : "tap to open the folder"}
+            </span>
+            <span className="mt-2.5 block h-1.5 overflow-hidden rounded-full bg-[#eeeeF0]">
+              <span
+                className="block h-full rounded-full bg-[#8aaddb] transition-all"
+                style={{ width: `${coursePct}%` }}
+              />
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-6 w-6 shrink-0 text-[var(--dim)] transition-transform ${
+              folderOpen ? "rotate-180" : ""
+            }`}
+          />
+        </button>
+        {folderOpen && (
+      <div className="grid gap-3 px-5 pb-5 sm:grid-cols-2 sm:px-6 sm:pb-6">
+        {COURSE_LESSONS.map((l, i) => {
           const doneInLesson = l.questions.filter((q) => done[q.id]).length;
           const lpct = Math.round((doneInLesson / l.questions.length) * 100);
           return (
@@ -953,6 +1179,8 @@ function Home({
           );
         })}
       </div>
+        )}
+      </section>
 
       <footer className="mt-12 border-t border-[var(--border)] pt-5 pb-safe text-center">
         <p className="text-sm font-semibold text-[var(--dim)]">
@@ -1019,8 +1247,9 @@ const TUTORIAL_STEPS: {
     title: "اختار الدرس",
     body: `كل أسئلة المنهج هنا: ${TOTAL_QUESTIONS} سؤال متقسمين على ${LESSONS.length} درس بترتيب المنهج.`,
     points: [
-      "دوس على كارت الدرس، أو اختاره من قائمة الدروس.",
-      "كل سؤال مكتوب مصدره ورقم صفحته في الـ PDF.",
+      "في أول الصفحة هتلاقي امتحان فاينال السنة اللي فاتت ظاهر لوحده فوق، بأسئلته ودرجاته وشرح فيديو لكل جزء.",
+      "ودروس المنهج كلها متجمعة في فولدر اسمه Course lessons: دوس عليه يفتح ويوريك الدروس كلها، ودوس تاني يقفل. نفس الفولدر موجود في القائمة الجانبية.",
+      "كل سؤال مكتوب مصدره ورقم صفحته في الـ PDF، وأسئلة امتحان السنة اللي فاتت مكتوب عليها درجاتها.",
       "تقدمك بيتحفظ على جهازك، فلو قفلت ورجعت هتكمل من آخر حتة وقفت عندها.",
     ],
   },
@@ -1046,6 +1275,18 @@ const TUTORIAL_STEPS: {
       "دوس Show solution steps عشان خطوات الحل تظهر لك واحدة واحدة وتقارن كل خطوة بالسطر اللي كتبته على البورد.",
       "أو دوس Show all steps لو عايز الإجابة كلها والشكل النهائي على طول.",
       "لو زي بعض دوس My steps match فيتعلم السؤال Done، ولو غلطت دوس I made a mistake وصلّحها.",
+    ],
+  },
+  {
+    icon: Play,
+    iconClass: "bg-[#f7eaf5] text-[#b04a9e]",
+    title: "شرح فيديو لكل سؤال",
+    body: `كل سؤال من الـ ${TOTAL_QUESTIONS} سؤال عنده شرح فيديو على وايت بورد، بالعامية المصرية والمصطلحات والأرقام بالإنجليش زي ما بتدرسوها.`,
+    points: [
+      "هتلاقي زرار أسود كبير اسمه Watch explanation تحت كل سؤال على طول، دوس عليه والشرح هيشتغل في نفس الصفحة.",
+      "خطوات الحل بتتكتب على البورد خطوة خطوة مع صوت الشرح، والكلام مكتوب تحت البورد وانت بتتفرج.",
+      "تقدر توقف وتكمل، تقدم وترجع، تسرّع الصوت، أو تكبّر الشاشة على الآخر.",
+      "ونفس الزرار موجود على كل سؤال في امتحان Final Boss الراندوم، وانت بتحل وفي المراجعة بعد ما تسلم.",
     ],
   },
   {
@@ -1076,9 +1317,9 @@ const TUTORIAL_STEPS: {
     title: "امتحان Final Boss السريع",
     body: "في أول الصفحة الرئيسية هتلاقي قسم كبير اسمه Final Boss — 20-Question Blitz: امتحان سريع 20 سؤال على المنهج كله.",
     points: [
-      "بييجي سؤال عشوائي من كل درس من الـ 17 درس، و3 أسئلة زيادة عشوائية، وكل امتحان جديد بيتخلط من الأول فمفيش امتحانين زي بعض.",
-      "في الامتحان مفيش Hint ولا خطوات حل: بتحل على البورد وتختار الخطوة الأخيرة الصح، وفي مؤقّت بيعد وقتك.",
-      "لما تخلص دوس Finish exam هتطلعلك نتيجتك من 20 ومراجعة كل سؤال: اختيارك، والاختيار الصح، وخطوات الحل.",
+      "بييجي سؤال عشوائي من كل درس من الـ 18 درس (منهم امتحان السنة اللي فاتت)، وسؤالين زيادة عشوائيين، وكل امتحان جديد بيتخلط من الأول فمفيش امتحانين زي بعض.",
+      "في الامتحان مفيش Hint ولا خطوات حل، بس كل سؤال معاه زرار Watch explanation لو وقفت في حتة: بتحل على البورد وتختار الخطوة الأخيرة الصح، وفي مؤقّت بيعد وقتك.",
+      "لما تخلص دوس Finish exam هتطلعلك نتيجتك من 20 ومراجعة كل سؤال: اختيارك، والاختيار الصح، وخطوات الحل، وشرح الفيديو بتاعه.",
       "أحسن نتيجة ليك بتتحفظ وبتظهر على كارت الامتحان، والامتحان مش بيأثر على تقدمك في الدروس ولا خط إيدك المحفوظ.",
     ],
   },
@@ -1095,9 +1336,9 @@ function TutorialVisual({ step }: { step: number }) {
       <div className={frame} aria-hidden="true" dir="ltr">
         <div className="space-y-2">
           {[
-            ["01", "Differentiation", "28 questions", "100%", true],
-            ["02", "Derivatives of Trigonometric Functions", "26 questions", "35%", false],
-            ["03", "Derivatives of Inverse Trigonometric Functions", "17 questions", "0%", false],
+            ["★", "امتحان فاينال السنة اللي فاتت", "11 questions · 70 points", "20%", true],
+            ["▸", "Course lessons — folder", "17 lessons · tap to open", "35%", false],
+            ["01", "Differentiation", "28 questions", "100%", false],
           ].map(([num, title, meta, width, active]) => (
             <div
               key={num as string}
@@ -1214,6 +1455,34 @@ function TutorialVisual({ step }: { step: number }) {
     );
   }
   if (step === 3) {
+    // Watch explanation button + whiteboard mock
+    return (
+      <div className={frame} aria-hidden="true" dir="ltr">
+        <div className="flex items-center gap-3 rounded-2xl bg-[#131315] px-4 py-3 text-white">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#e3b9df] text-[#131315]">
+            <Play className="ml-0.5 h-5 w-5 fill-current" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-extrabold">Watch explanation</span>
+            <span className="block truncate text-[11px] text-white/60">
+              شرح فيديو بالعامية المصرية
+            </span>
+          </span>
+          <span className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-extrabold tabular-nums">
+            0:58
+          </span>
+        </div>
+        <div className="board-grid mt-2.5 rounded-2xl border border-[var(--border)] px-4 py-3">
+          <p className="text-sm font-bold text-[#131315]">y = x² + 5x</p>
+          <p className="mt-1 text-sm font-bold text-[#2f5aa8]">y′ = 2x + 5</p>
+          <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[#e8e8ea]">
+            <div className="h-full w-[45%] rounded-full bg-[#e3b9df]" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (step === 4) {
     // Last-step choices mock
     return (
       <div className={frame} aria-hidden="true" dir="ltr">
@@ -1247,7 +1516,7 @@ function TutorialVisual({ step }: { step: number }) {
       </div>
     );
   }
-  if (step === 5) {
+  if (step === 6) {
     // Final Boss exam mock
     return (
       <div className={frame} aria-hidden="true" dir="ltr">
@@ -1261,7 +1530,7 @@ function TutorialVisual({ step }: { step: number }) {
                 Final Boss — 20-Question Blitz
               </span>
               <span className="block text-[11px] text-white/55">
-                20 questions · all 17 lessons · random every time
+                20 questions · all 18 lessons · random every time
               </span>
             </span>
             <span className="rounded-full bg-[#e3b9df] px-2.5 py-1 text-[11px] font-extrabold whitespace-nowrap text-[#131315]">
@@ -1477,7 +1746,6 @@ function QuestionView({
   const [stepsShown, setStepsShown] = useState(0);
   const [selfAssessed, setSelfAssessed] = useState<"match" | "mistake" | null>(null);
 
-  const explanation = EXPLANATIONS[question.id];
   const total = lesson.questions.length;
   const pickedCorrect = picked !== undefined && picked === question.correct_index;
   const pickedWrong = picked !== undefined && picked !== question.correct_index;
@@ -1506,16 +1774,26 @@ function QuestionView({
     <div>
       {/* Header */}
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-xs font-bold tracking-[0.16em] text-[#2f5aa8] uppercase">
+        <p
+          dir="auto"
+          className="text-xs font-bold tracking-[0.16em] text-[#2f5aa8] uppercase"
+        >
           {lesson.title}
         </p>
         <span className="ml-auto flex flex-wrap items-center gap-2">
           <span className="rounded-full bg-[#f7eaf5] px-3 py-1 text-xs font-bold">
             {question.source}
           </span>
-          <span className="rounded-full bg-[#e9eff9] px-3 py-1 text-xs font-bold">
-            PDF p. {question.page}
-          </span>
+          {question.points !== undefined && (
+            <span className="rounded-full bg-[#131315] px-3 py-1 text-xs font-extrabold text-white">
+              {question.points} points
+            </span>
+          )}
+          {question.page > 0 && (
+            <span className="rounded-full bg-[#e9eff9] px-3 py-1 text-xs font-bold">
+              PDF p. {question.page}
+            </span>
+          )}
           <span className="rounded-full bg-white px-3 py-1 text-xs font-bold shadow-sm">
             Question {index + 1} / {total}
           </span>
@@ -1534,15 +1812,7 @@ function QuestionView({
         <div className="mt-3 text-[#131315]">
           <Tex latex={question.prompt_latex} display className="text-lg sm:text-xl" />
         </div>
-        {explanation ? (
-          <ExplanationPlayer key={question.id} explanation={explanation} />
-        ) : EXPLANATION_TOTALS[question.id] ? (
-          <ExplanationPlayer
-            key={question.id}
-            questionId={question.id}
-            totalHint={EXPLANATION_TOTALS[question.id]}
-          />
-        ) : null}
+        <QuestionExplanation questionId={question.id} />
         <div className="mt-5 flex flex-wrap gap-2">
           <button
             type="button"
@@ -1901,7 +2171,11 @@ function ExamView({
                   </span>
                   <span className="text-sm font-bold">{item.lesson.title}</span>
                   <span className="rounded-full bg-[#f2f2f4] px-2.5 py-1 text-xs font-semibold text-[var(--dim)]">
-                    {item.question.source} · PDF p. {item.question.page}
+                    {item.question.source}
+                    {item.question.page > 0 ? ` · PDF p. ${item.question.page}` : ""}
+                    {item.question.points !== undefined
+                      ? ` · ${item.question.points} points`
+                      : ""}
                   </span>
                   <span
                     className={`ml-auto inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold ${
@@ -1922,6 +2196,7 @@ function ExamView({
                 <div className="mt-1.5">
                   <Tex latex={item.question.prompt_latex} display />
                 </div>
+                <QuestionExplanation questionId={item.question.id} />
                 <div className="mt-4 grid gap-2.5 sm:grid-cols-2">
                   <div
                     className={`rounded-2xl border-2 px-4 py-3 ${
@@ -2043,7 +2318,9 @@ function ExamView({
           {lesson.title}
         </span>
         <span className="rounded-full bg-[#e9eff9] px-3 py-1 text-xs font-bold">
-          {question.source} · PDF p. {question.page}
+          {question.source}
+          {question.page > 0 ? ` · PDF p. ${question.page}` : ""}
+          {question.points !== undefined ? ` · ${question.points} points` : ""}
         </span>
       </div>
 
@@ -2053,6 +2330,9 @@ function ExamView({
         <div className="mt-3 text-[#131315]">
           <Tex latex={question.prompt_latex} display className="text-lg sm:text-xl" />
         </div>
+        {/* The question travels with its video explanation, same as in
+            the lessons — stuck mid-exam, watch it right here. */}
+        <QuestionExplanation questionId={question.id} />
       </section>
 
       {/* Working surface — exam-scoped board, so lesson handwriting is
@@ -2076,7 +2356,8 @@ function ExamView({
         </h2>
         <p className="mt-1 text-sm text-[var(--dim)]">
           Pick the form your working should end with. You can change your pick
-          any time before you submit — results come at the end.
+          any time before you submit — results come at the end. Stuck? The
+          Watch explanation video for this question is above the board.
         </p>
         <div className="mt-4 grid gap-3">
           {question.last_step_choices.map((choice, i) => {

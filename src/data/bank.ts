@@ -4,6 +4,8 @@ export interface Question {
   id: string;
   source: string;
   page: number;
+  /** Exam points — only set on last year's final-exam questions. */
+  points?: number;
   instruction: string;
   prompt_latex: string;
   last_step_choices: string[];

@@ -2,8 +2,274 @@
  "subject": "Mathematics (I)",
  "source": "SIM_2026.pdf",
  "excluded": "Chapter 3: Geometry",
- "totalQuestions": 344,
+ "totalQuestions": 355,
  "lessons": [
+  {
+   "id": "final-exam",
+   "title": "امتحان فاينال السنة اللي فاتت",
+   "sourcePages": "Final Exam Fall 2025",
+   "questions": [
+    {
+     "id": "exam-q1",
+     "source": "Final Exam Fall 2025 · Q1",
+     "page": 0,
+     "points": 10,
+     "instruction": "Find the Maclaurin polynomial for f(x) = cos x. Hence, using the given identity, find the Maclaurin polynomial for cos²x.",
+     "prompt_latex": "f(x)=\\cos x,\\qquad \\cos^2x=\\tfrac12(1+\\cos 2x)",
+     "last_step_choices": [
+      "\\cos^2x=1-\\frac{x^2}{2}+\\frac{x^4}{24}-\\frac{x^6}{720}+\\cdots",
+      "\\cos^2x=\\frac12\\left[1+\\left(1-\\frac{(2x)^2}{2!}+\\frac{(2x)^4}{4!}-\\frac{(2x)^6}{6!}+\\cdots\\right)\\right]",
+      "\\cos^2x=1+\\frac{x^2}{2}+\\frac{x^4}{24}+\\frac{x^6}{720}+\\cdots",
+      "\\cos^2x=\\frac12\\left[1+\\left(1-\\frac{x^2}{2!}+\\frac{x^4}{4!}-\\frac{x^6}{6!}+\\cdots\\right)\\right]"
+     ],
+     "correct_index": 1,
+     "expected_final_latex": "\\cos x=1-\\frac{x^2}{2!}+\\frac{x^4}{4!}-\\frac{x^6}{6!}+\\cdots,\\qquad \\cos^2x=1-x^2+\\frac{x^4}{3}-\\frac{2x^6}{45}+\\cdots",
+     "checkpoints": [
+      "Maclaurin: f(0)=1, f'(0)=0, f''(0)=-1, f'''(0)=0, f⁽⁴⁾(0)=1 — only even powers, alternating signs",
+      "cos x = 1 − x²/2! + x⁴/4! − x⁶/6! + ⋯",
+      "Replace x by 2x: cos 2x = 1 − (2x)²/2! + (2x)⁴/4! − (2x)⁶/6! + ⋯",
+      "cos²x = ½(1+cos 2x) = 1 − x² + x⁴/3 − 2x⁶/45 + ⋯"
+     ],
+     "hint": "cos x has only even powers. For cos²x do not square the series — use the identity and replace x by 2x."
+    },
+    {
+     "id": "exam-q2a",
+     "source": "Final Exam Fall 2025 · Q2(a)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Evaluate the limit.",
+     "prompt_latex": "\\lim_{x\\to0}\\frac{e^x-e^{-x}-2x}{x-\\sin x}",
+     "last_step_choices": [
+      "\\lim=\\lim_{x\\to0}\\frac{e^x+e^{-x}-2}{1-\\cos x}\\ \\text{then stop: } \\frac{2}{0}",
+      "\\lim=\\lim_{x\\to0}\\frac{e^x-e^{-x}}{-\\sin x}=0",
+      "\\lim=\\lim_{x\\to0}\\frac{e^x+e^{-x}}{ \\sin x}\\ \\text{after two applications, then }=2",
+      "\\lim=\\frac{0}{0}\\ \\text{so the limit does not exist}"
+     ],
+     "correct_index": 2,
+     "expected_final_latex": "\\lim_{x\\to0}\\frac{e^x-e^{-x}-2x}{x-\\sin x}=2",
+     "checkpoints": [
+      "Form 0/0 — apply L'Hôpital: numerator derivative eˣ+e⁻ˣ−2, denominator 1−cos x",
+      "Still 0/0 — apply L'Hôpital again: (eˣ−e⁻ˣ)/(sin x)",
+      "Still 0/0 — third application: (eˣ+e⁻ˣ)/(cos x)",
+      "Evaluate at x=0: (1+1)/1 = 2"
+     ],
+     "hint": "Keep applying L'Hôpital while the form stays 0/0 — it takes three times. Watch the sign of the derivative of e⁻ˣ."
+    },
+    {
+     "id": "exam-q2b",
+     "source": "Final Exam Fall 2025 · Q2(b)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Evaluate the integral.",
+     "prompt_latex": "\\int\\frac{e^{4\\tan^{-1}x}}{1+x^2}\\,dx",
+     "last_step_choices": [
+      "u=\\tan^{-1}x\\ \\Rightarrow\\ \\int e^{4u}\\,du=e^{4u}+C",
+      "u=1+x^2\\ \\Rightarrow\\ \\frac12\\int\\frac{e^{4\\tan^{-1}x}}{u}\\,du",
+      "u=\\tan^{-1}x\\ \\Rightarrow\\ \\int e^{4u}\\,du=\\frac14e^{4u}+C",
+      "u=e^{4\\tan^{-1}x}\\ \\Rightarrow\\ \\int\\frac{du}{4(1+x^2)}"
+     ],
+     "correct_index": 2,
+     "expected_final_latex": "\\int\\frac{e^{4\\tan^{-1}x}}{1+x^2}dx=\\frac14e^{4\\tan^{-1}x}+C",
+     "checkpoints": [
+      "Let u = tan⁻¹x, then du = dx/(1+x²) — exactly the rest of the integrand",
+      "Integral becomes ∫e⁴ᵘ du",
+      "∫e⁴ᵘ du = (1/4)e⁴ᵘ + C",
+      "Back-substitute: (1/4)e^{4 tan⁻¹x} + C"
+     ],
+     "hint": "The derivative of tan⁻¹x is sitting in the integrand. Substitute u = tan⁻¹x and don't forget the 1/4."
+    },
+    {
+     "id": "exam-q3",
+     "source": "Final Exam Fall 2025 · Q3",
+     "page": 0,
+     "points": 10,
+     "instruction": "Sketch the graph of f(x) = x³ − 3x²: symmetry, intercepts, critical/maximum/minimum points, inflection point, increasing/decreasing intervals, then draw.",
+     "prompt_latex": "f(x)=x^3-3x^2",
+     "last_step_choices": [
+      "\\text{Max }(2,-4),\\ \\text{min }(0,0),\\ \\text{inflection }(1,-2)",
+      "\\text{Max }(0,0),\\ \\text{min }(2,-4),\\ \\text{inflection }(1,-2)",
+      "\\text{Max }(0,0),\\ \\text{min }(2,4),\\ \\text{inflection }(-1,-4)",
+      "\\text{No critical points; increasing everywhere}"
+     ],
+     "correct_index": 1,
+     "expected_final_latex": "\\text{No symmetry; intercepts }(0,0),(3,0);\\ \\text{max }(0,0),\\ \\text{min }(2,-4);\\ \\text{inflection }(1,-2)",
+     "checkpoints": [
+      "Symmetry: f(−x)=−x³−3x², neither f(x) nor −f(x) — no symmetry",
+      "Intercepts: f(x)=x²(x−3)=0 gives x=0, 3; y-intercept f(0)=0",
+      "f′(x)=3x²−6x=3x(x−2)=0 gives critical points x=0, 2",
+      "f″(x)=6x−6: f″(0)<0 so max (0,0); f″(2)>0 so min (2,−4)",
+      "Inflection where f″=0: x=1, point (1,−2)",
+      "Increasing on (−∞,0) and (2,∞); decreasing on (0,2); sketch through (0,0), (1,−2), (2,−4), (3,0)"
+     ],
+     "hint": "Factor everything: f=x²(x−3), f′=3x(x−2), f″=6(x−1). The sign of f′ gives the intervals."
+    },
+    {
+     "id": "exam-q4",
+     "source": "Final Exam Fall 2025 · Q4",
+     "page": 0,
+     "points": 10,
+     "instruction": "Prove that z_xx + z_yy = 0.",
+     "prompt_latex": "z=\\tan^{-1}\\!\\left(\\frac{y}{x}\\right),\\qquad \\frac{\\partial^2z}{\\partial x^2}+\\frac{\\partial^2z}{\\partial y^2}=0",
+     "last_step_choices": [
+      "z_x=\\frac{-y}{x^2+y^2},\\quad z_y=\\frac{x}{x^2+y^2}\\ \\Rightarrow\\ z_{xx}+z_{yy}=0",
+      "z_x=\\frac{y}{x^2+y^2},\\quad z_y=\\frac{-x}{x^2+y^2}\\ \\Rightarrow\\ z_{xx}+z_{yy}=0",
+      "z_x=\\frac{1}{1+(y/x)^2},\\quad z_y=\\frac{1}{1+(y/x)^2}\\ \\Rightarrow\\ z_{xx}+z_{yy}=0",
+      "z_x=\\frac{-y}{x^2-y^2},\\quad z_y=\\frac{x}{x^2-y^2}\\ \\Rightarrow\\ z_{xx}+z_{yy}=0"
+     ],
+     "correct_index": 0,
+     "expected_final_latex": "z_{xx}=\\frac{2xy}{(x^2+y^2)^2},\\quad z_{yy}=\\frac{-2xy}{(x^2+y^2)^2}\\ \\Rightarrow\\ z_{xx}+z_{yy}=0",
+     "checkpoints": [
+      "z_x = 1/(1+(y/x)²) · (−y/x²) = −y/(x²+y²)",
+      "z_y = 1/(1+(y/x)²) · (1/x) = x/(x²+y²)",
+      "z_xx = derivative of −y(x²+y²)⁻¹ w.r.t. x = 2xy/(x²+y²)²",
+      "z_yy = derivative of x(x²+y²)⁻¹ w.r.t. y = −2xy/(x²+y²)²",
+      "Add: z_xx+z_yy = 0 ∎"
+     ],
+     "hint": "Multiply top and bottom by x² to clean the first derivatives before differentiating again."
+    },
+    {
+     "id": "exam-q5a",
+     "source": "Final Exam Fall 2025 · Q5(a)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Find dy/dx.",
+     "prompt_latex": "y=(\\ln x)^{\\tan x}-\\sqrt{x^2-1}\\,\\cos^{-1}x",
+     "last_step_choices": [
+      "\\frac{dy}{dx}=(\\ln x)^{\\tan x}\\left(\\sec^2x\\ln\\ln x+\\frac{\\tan x}{x\\ln x}\\right)-\\frac{x\\cos^{-1}x}{\\sqrt{x^2-1}}+\\frac{\\sqrt{x^2-1}}{\\sqrt{1-x^2}}",
+      "\\frac{dy}{dx}=\\tan x(\\ln x)^{\\tan x-1}\\cdot\\frac1x-\\frac{x\\cos^{-1}x}{\\sqrt{x^2-1}}",
+      "\\frac{dy}{dx}=(\\ln x)^{\\tan x}\\sec^2x\\ln\\ln x+\\frac{\\sqrt{x^2-1}}{\\sqrt{1-x^2}}",
+      "\\frac{dy}{dx}=(\\ln x)^{\\tan x}\\left(\\sec^2x\\ln\\ln x+\\frac{\\tan x}{x\\ln x}\\right)-\\frac{x\\cos^{-1}x}{\\sqrt{x^2-1}}-\\frac{\\sqrt{x^2-1}}{\\sqrt{1-x^2}}"
+     ],
+     "correct_index": 0,
+     "expected_final_latex": "\\frac{dy}{dx}=(\\ln x)^{\\tan x}\\left(\\sec^2x\\ln(\\ln x)+\\frac{\\tan x}{x\\ln x}\\right)-\\frac{x\\cos^{-1}x}{\\sqrt{x^2-1}}+\\frac{\\sqrt{x^2-1}}{\\sqrt{1-x^2}}",
+     "checkpoints": [
+      "First term: base and exponent both vary — logarithmic differentiation",
+      "Let w=(ln x)^{tan x}: ln w = tan x · ln(ln x)",
+      "w′/w = sec²x·ln(ln x) + tan x/(x ln x), so w′ = w·(sec²x ln(ln x) + tan x/(x ln x))",
+      "Second term product rule: d/dx[√(x²−1) cos⁻¹x] = x cos⁻¹x/√(x²−1) − √(x²−1)/√(1−x²)",
+      "Subtract (note the minus in y): dy/dx = w′ − x cos⁻¹x/√(x²−1) + √(x²−1)/√(1−x²)"
+     ],
+     "hint": "When both base and exponent contain x, take ln first. The derivative of cos⁻¹x carries a minus sign."
+    },
+    {
+     "id": "exam-q5b",
+     "source": "Final Exam Fall 2025 · Q5(b)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Find dy/dx (parametric).",
+     "prompt_latex": "x=\\tan^{-1}(e^t),\\qquad y=\\ln\\!\\left(1+e^{2t}\\right)",
+     "last_step_choices": [
+      "\\frac{dy}{dx}=\\frac{dy/dt}{dx/dt}=\\frac{2e^{2t}/(1+e^{2t})}{e^t/(1+e^{2t})}=2e^t",
+      "\\frac{dy}{dx}=\\frac{dx/dt}{dy/dt}=\\frac{1}{2e^t}",
+      "\\frac{dy}{dx}=\\frac{2e^{2t}}{1+e^{2t}}-\\frac{e^t}{1+e^{2t}}",
+      "\\frac{dy}{dx}=2e^{2t}"
+     ],
+     "correct_index": 0,
+     "expected_final_latex": "\\frac{dy}{dx}=2e^t",
+     "checkpoints": [
+      "dx/dt = eᵗ/(1+(eᵗ)²) = eᵗ/(1+e²ᵗ)",
+      "dy/dt = 2e²ᵗ/(1+e²ᵗ)",
+      "dy/dx = (dy/dt)/(dx/dt) — the (1+e²ᵗ) denominators cancel",
+      "dy/dx = 2e²ᵗ/eᵗ = 2eᵗ"
+     ],
+     "hint": "Parametric: dy/dx = (dy/dt) ÷ (dx/dt). The messy denominators are identical and cancel."
+    },
+    {
+     "id": "exam-q5c",
+     "source": "Final Exam Fall 2025 · Q5(c)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Find dy/dx (implicit).",
+     "prompt_latex": "(\\sin x)^{\\cos y}=(\\sin y)^{\\cos x}",
+     "last_step_choices": [
+      "\\frac{dy}{dx}=\\frac{\\sin y\\left(\\sin x\\ln\\sin y+\\cos y\\cot x\\right)}{\\sin^2y\\ln\\sin x+\\cos x\\cos y}",
+      "\\frac{dy}{dx}=\\frac{\\cos y\\cot x-\\sin x\\ln\\sin y}{\\cos x\\cot y+\\sin y\\ln\\sin x}",
+      "\\frac{dy}{dx}=-\\frac{\\sin y\\left(\\sin x\\ln\\sin y+\\cos y\\cot x\\right)}{\\sin^2y\\ln\\sin x+\\cos x\\cos y}",
+      "\\frac{dy}{dx}=\\frac{\\sin x\\left(\\sin y\\ln\\sin x+\\cos x\\cot y\\right)}{\\sin^2x\\ln\\sin y+\\cos x\\cos y}"
+     ],
+     "correct_index": 0,
+     "expected_final_latex": "\\frac{dy}{dx}=\\frac{\\sin y\\left(\\sin x\\ln(\\sin y)+\\cos y\\cot x\\right)}{\\sin^2y\\ln(\\sin x)+\\cos x\\cos y}",
+     "checkpoints": [
+      "Take ln both sides: cos y · ln(sin x) = cos x · ln(sin y)",
+      "Differentiate implicitly (product rule both sides, y′ appears twice)",
+      "Left: −sin y·y′·ln(sin x) + cos y·cot x; right: −sin x·ln(sin y) + cos x·cot y·y′",
+      "Collect y′ terms and solve for y′",
+      "dy/dx = sin y(sin x ln(sin y) + cos y cot x) / (sin²y ln(sin x) + cos x cos y)"
+     ],
+     "hint": "Take ln of both sides first — powers become products. Then implicit differentiation, collecting every y′ term."
+    },
+    {
+     "id": "exam-q6a",
+     "source": "Final Exam Fall 2025 · Q6(a)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Evaluate the integral.",
+     "prompt_latex": "\\int\\frac{1+\\sin x}{\\cos^2x}\\,dx",
+     "last_step_choices": [
+      "\\int\\left(\\sec^2x+\\sec x\\tan x\\right)dx=\\tan x+\\sec x+C",
+      "\\int\\left(\\sec^2x+\\tan x\\right)dx=\\tan x+\\ln|\\sec x|+C",
+      "\\int\\frac{1+\\sin x}{\\cos^2x}dx=\\frac{1+\\sin x}{\\cos x}+C",
+      "\\int\\left(\\csc^2x+\\csc x\\cot x\\right)dx=-\\cot x-\\csc x+C"
+     ],
+     "correct_index": 0,
+     "expected_final_latex": "\\int\\frac{1+\\sin x}{\\cos^2x}dx=\\tan x+\\sec x+C",
+     "checkpoints": [
+      "Split: 1/cos²x + sin x/cos²x = sec²x + sec x tan x",
+      "∫sec²x dx = tan x",
+      "∫sec x tan x dx = sec x",
+      "Result: tan x + sec x + C"
+     ],
+     "hint": "Split the fraction into two standard forms: sec²x and sec x tan x."
+    },
+    {
+     "id": "exam-q6b",
+     "source": "Final Exam Fall 2025 · Q6(b)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Evaluate the integral.",
+     "prompt_latex": "\\int\\frac{x+3}{(x+1)^2+2^2}\\,dx",
+     "last_step_choices": [
+      "\\int\\frac{(x+1)+2}{(x+1)^2+4}dx=\\frac12\\ln\\!\\left((x+1)^2+4\\right)+\\tan^{-1}\\!\\frac{x+1}{2}+C",
+      "\\int\\frac{x+3}{(x+1)^2+4}dx=\\ln\\!\\left((x+1)^2+4\\right)+3\\tan^{-1}\\!\\frac{x+1}{2}+C",
+      "\\int\\frac{(x+1)+2}{(x+1)^2+4}dx=\\frac12\\ln\\!\\left((x+1)^2+4\\right)+2\\tan^{-1}(x+1)+C",
+      "\\int\\frac{x+3}{(x+1)^2+4}dx=\\frac{x+3}{2}\\tan^{-1}\\!\\frac{x+1}{2}+C"
+     ],
+     "correct_index": 0,
+     "expected_final_latex": "\\int\\frac{x+3}{(x+1)^2+2^2}dx=\\frac12\\ln\\!\\left(x^2+2x+5\\right)+\\tan^{-1}\\!\\left(\\frac{x+1}{2}\\right)+C",
+     "checkpoints": [
+      "Rewrite numerator: x+3 = (x+1)+2 to match the (x+1) in the denominator",
+      "Split: ∫(x+1)/((x+1)²+4) dx + ∫2/((x+1)²+4) dx",
+      "First part: derivative of denominator is 2(x+1), so it gives ½ln((x+1)²+4)",
+      "Second part: ∫2/((x+1)²+2²) dx = tan⁻¹((x+1)/2)",
+      "Result: ½ln(x²+2x+5) + tan⁻¹((x+1)/2) + C"
+     ],
+     "hint": "Rewrite x+3 as (x+1)+2, then split into a log part and a tan⁻¹ part."
+    },
+    {
+     "id": "exam-q6c",
+     "source": "Final Exam Fall 2025 · Q6(c)",
+     "page": 0,
+     "points": 5,
+     "instruction": "Evaluate the integral.",
+     "prompt_latex": "\\int\\frac{\\sin\\frac1x\\cos\\frac1x}{x^2}\\,dx",
+     "last_step_choices": [
+      "u=\\frac1x\\ \\Rightarrow\\ -\\int\\sin u\\cos u\\,du=-\\frac12\\sin^2\\frac1x+C",
+      "u=\\frac1x\\ \\Rightarrow\\ \\int\\sin u\\cos u\\,du=\\frac12\\sin^2\\frac1x+C",
+      "u=\\sin\\frac1x\\ \\Rightarrow\\ \\int u\\,du=\\frac12\\sin^2\\frac1x+C",
+      "u=\\frac1x\\ \\Rightarrow\\ -\\int\\sin u\\cos u\\,du=-\\sin^2\\frac1x+C"
+     ],
+     "correct_index": 0,
+     "expected_final_latex": "\\int\\frac{\\sin\\frac1x\\cos\\frac1x}{x^2}dx=-\\frac12\\sin^2\\!\\left(\\frac1x\\right)+C",
+     "checkpoints": [
+      "Let u = 1/x, then du = −dx/x², so dx/x² = −du",
+      "Integral becomes −∫sin u cos u du",
+      "∫sin u cos u du = ½sin²u (derivative of sin u is cos u)",
+      "Result: −½sin²(1/x) + C"
+     ],
+     "hint": "The 1/x² is the derivative of 1/x up to a minus sign — that minus is the trap."
+    }
+   ]
+  },
   {
    "id": "differentiation",
    "title": "Differentiation",
