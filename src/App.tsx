@@ -20,12 +20,15 @@ import {
   Menu,
   PenLine,
   Play,
+  RefreshCw,
   RotateCcw,
   Shuffle,
   SkipForward,
   Tablet,
   Timer,
+  Trash2,
   Trophy,
+  Users,
   Zap,
 } from "lucide-react";
 import { BANK, LESSONS, TOTAL_QUESTIONS, type Lesson, type Question } from "./data/bank";
@@ -59,6 +62,157 @@ function countClick(counter: "tutorial-skip" | "start-solving") {
   }
 }
 
+/* ---------------- Missed Questions + Common Mistakes ----------------
+   Missed Questions is local only: question ids the visitor got wrong
+   (wrong last-step choice, or "I made a mistake" in self-assessment,
+   including Final Boss wrong answers), saved in this browser under
+   their own key — progress and handwriting keys are untouched.
+   Getting a missed question right removes it (mastered).
+
+   Common Mistakes (غلطات الناس) aggregates wrong answers across
+   visitors with the Abacus counter API: one counter per question id
+   in a separate namespace, incremented at most once per device per
+   question ever (a localStorage counted-set dedupes), fire-and-forget
+   and silent on failure. Only the question id is sent — no personal
+   data. EXPORT-ONLY like countClick above: the Muse Space copy must
+   NOT fetch these counters (zero external requests there); its
+   Common Mistakes section just points at the live site. */
+const MISSED_STORAGE_KEY = "math1-question-bank:missed:v1";
+const WRONG_COUNTED_KEY = "math1-question-bank:wrong-counted:v1";
+const COMMON_CACHE_KEY = "math1-question-bank:common-cache:v1";
+const WRONG_COUNTER_NAMESPACE = "omar-math1-wrong-x7k2p9q4";
+const COMMON_MIN_COUNT = 2; // more than one person/device
+
+const QUESTION_LOOKUP = new Map<string, { lesson: Lesson; question: Question; index: number }>();
+for (const lesson of LESSONS) {
+  lesson.questions.forEach((question, index) => {
+    QUESTION_LOOKUP.set(question.id, { lesson, question, index });
+  });
+}
+
+function loadIdList(key: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const data = JSON.parse(raw) as unknown;
+    if (!Array.isArray(data)) return [];
+    return data.filter(
+      (id): id is string => typeof id === "string" && QUESTION_LOOKUP.has(id),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveIdList(key: string, ids: string[]) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(ids));
+  } catch {
+    /* storage unavailable — state still works for this visit */
+  }
+}
+
+/* Count this device once per question, ever, toward Common Mistakes. */
+function countWrongOnce(questionId: string) {
+  try {
+    const counted = loadIdList(WRONG_COUNTED_KEY);
+    if (counted.includes(questionId)) return;
+    saveIdList(WRONG_COUNTED_KEY, [...counted, questionId]);
+    void fetch(
+      `https://abacus.jasoncameron.dev/hit/${WRONG_COUNTER_NAMESPACE}/${questionId}`,
+      { keepalive: true },
+    ).catch(() => {});
+  } catch {
+    /* ignore */
+  }
+}
+
+interface CommonCache {
+  at: number;
+  counts: Record<string, number>;
+}
+
+function loadCommonCache(): CommonCache | null {
+  try {
+    const raw = window.localStorage.getItem(COMMON_CACHE_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as { at?: unknown; counts?: unknown };
+    if (typeof data.at !== "number" || !data.counts || typeof data.counts !== "object") {
+      return null;
+    }
+    const counts: Record<string, number> = {};
+    for (const [id, v] of Object.entries(data.counts as Record<string, unknown>)) {
+      if (QUESTION_LOOKUP.has(id) && typeof v === "number" && v > 0) counts[id] = v;
+    }
+    return { at: data.at, counts };
+  } catch {
+    return null;
+  }
+}
+
+/* Abacus has no namespace-list endpoint, so counts are read per
+   question id. To stay gentle (documented limit: 30 requests / 10s
+   per IP) this scans with bounded concurrency, reports progress so
+   the list can render progressively, backs off on 429, and caches
+   the result in localStorage — reopening shows the cached list
+   instantly while a fresh scan runs behind it. */
+async function fetchCommonCounts(
+  previous: Record<string, number>,
+  onProgress: (counts: Record<string, number>, scanned: number) => void,
+  isCancelled: () => boolean,
+): Promise<{ counts: Record<string, number>; complete: boolean }> {
+  const ids = [...QUESTION_LOOKUP.keys()];
+  const counts: Record<string, number> = { ...previous };
+  let cursor = 0;
+  let scanned = 0;
+  let failures = 0;
+  const worker = async () => {
+    while (!isCancelled()) {
+      const i = cursor++;
+      if (i >= ids.length) return;
+      const id = ids[i] as string;
+      try {
+        let res = await fetch(
+          `https://abacus.jasoncameron.dev/get/${WRONG_COUNTER_NAMESPACE}/${id}`,
+        );
+        if (res.status === 429) {
+          await new Promise((r) => setTimeout(r, 3000));
+          if (isCancelled()) return;
+          res = await fetch(
+            `https://abacus.jasoncameron.dev/get/${WRONG_COUNTER_NAMESPACE}/${id}`,
+          );
+        }
+        if (res.status === 404) {
+          delete counts[id];
+        } else if (res.ok) {
+          const data = (await res.json()) as { value?: unknown };
+          if (typeof data.value === "number" && data.value > 0) {
+            counts[id] = data.value;
+          } else {
+            delete counts[id];
+          }
+        } else {
+          failures++;
+        }
+      } catch {
+        failures++;
+      }
+      scanned++;
+      if (scanned % 20 === 0 || scanned === ids.length) {
+        onProgress({ ...counts }, scanned);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 10 }, () => worker()));
+  return { counts, complete: failures === 0 && scanned >= ids.length };
+}
+
+type ReviewKind = "missed" | "common";
+interface ReviewState {
+  kind: ReviewKind;
+  ids: string[];
+  index: number;
+}
 
 interface Progress {
   done: Record<string, boolean>;
@@ -291,7 +445,9 @@ function formatElapsed(totalSeconds: number): string {
 export function App() {
   const [saved] = useState<SavedState>(loadSaved);
   const [progress, setProgress] = useState<Progress>(saved.progress);
-  const [view, setView] = useState<"home" | "question" | "exam">(saved.view);
+  const [view, setView] = useState<"home" | "question" | "exam" | "missed" | "common">(saved.view);
+  const [missedIds, setMissedIds] = useState<string[]>(() => loadIdList(MISSED_STORAGE_KEY));
+  const [review, setReview] = useState<ReviewState | null>(null);
   // The random exam is separate from lesson progress: answers here
   // never mark anything Done or change saved handwriting.
   const [exam, setExam] = useState<ExamState | null>(null);
@@ -344,6 +500,19 @@ export function App() {
     }
   }, [progress, view, tutorialSeen]);
 
+  useEffect(() => {
+    saveIdList(MISSED_STORAGE_KEY, missedIds);
+  }, [missedIds]);
+
+  const recordMistake = useCallback((questionId: string) => {
+    setMissedIds((ids) => (ids.includes(questionId) ? ids : [...ids, questionId]));
+    countWrongOnce(questionId);
+  }, []);
+
+  const markMastered = useCallback((questionId: string) => {
+    setMissedIds((ids) => ids.filter((id) => id !== questionId));
+  }, []);
+
   // Keep the page behind the splash/tutorial from scrolling.
   useEffect(() => {
     if (!tutorialOpen && !splashOpen) return;
@@ -368,6 +537,7 @@ export function App() {
   );
 
   const openLesson = useCallback((lessonId: string, index?: number) => {
+    setReview(null);
     setProgress((p) => ({
       ...p,
       lessonId,
@@ -407,6 +577,8 @@ export function App() {
     }
     setExamScores(null);
     setExam(null);
+    setMissedIds([]);
+    setReview(null);
     setProgress(freshProgress());
     setTutorialSeen(false);
     setView("home");
@@ -415,6 +587,7 @@ export function App() {
   }, []);
 
   const startExam = useCallback(() => {
+    setReview(null);
     setExam({
       sessionId: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       items: generateExam(),
@@ -438,10 +611,35 @@ export function App() {
         (n, item, i) => n + (exam.answers[i] === item.question.correct_index ? 1 : 0),
         0,
       );
+      // Wrong Final Boss answers join Missed Questions (and count
+      // once toward Common Mistakes) so they can be reviewed with
+      // their video explanations. Unanswered questions don't count.
+      exam.items.forEach((item, i) => {
+        const a = exam.answers[i];
+        if (a !== undefined && a !== item.question.correct_index) {
+          recordMistake(item.question.id);
+        }
+      });
       setExamScores(saveExamScore(score));
       setExam({ ...exam, phase: "finished", finishedElapsed: elapsed });
       window.scrollTo({ top: 0 });
-    }, [exam]);
+    }, [exam, recordMistake]);
+
+  const openSection = useCallback((kind: ReviewKind) => {
+    setReview(null);
+    setView(kind);
+    setDrawerOpen(false);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const openReview = useCallback((kind: ReviewKind, ids: string[], index: number) => {
+    setReview({ kind, ids, index });
+    setView("question");
+    setDrawerOpen(false);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const reviewEntry = review ? QUESTION_LOOKUP.get(review.ids[review.index] ?? "") : undefined;
 
   const sidebar = (
     <Sidebar
@@ -450,9 +648,13 @@ export function App() {
       done={progress.done}
       doneCount={doneCount}
       examScores={examScores}
+      missedCount={missedIds.length}
       onStartExam={startExam}
+      onOpenMissed={() => openSection("missed")}
+      onOpenCommon={() => openSection("common")}
       onOpenLesson={(id) => openLesson(id)}
       onHome={() => {
+        setReview(null);
         setView("home");
         setDrawerOpen(false);
       }}
@@ -501,11 +703,15 @@ export function App() {
           </button>
           <div className="min-w-0 py-2">
             <p className="truncate text-sm font-semibold">
-              {view === "question"
-                ? lesson.title
-                : view === "exam"
-                  ? EXAM_NAME
-                  : "Mathematics (I)"}
+              {view === "missed"
+                ? "Missed Questions"
+                : view === "common"
+                  ? "Common Mistakes · غلطات الناس"
+                  : view === "question"
+                    ? (reviewEntry?.lesson.title ?? lesson.title)
+                    : view === "exam"
+                      ? EXAM_NAME
+                      : "Mathematics (I)"}
             </p>
             <p className="text-xs text-white/60">
               {view === "exam" && exam
@@ -528,9 +734,24 @@ export function App() {
               lastLesson={lesson}
               lastIndex={qIndex}
               examScores={examScores}
+              missedCount={missedIds.length}
               onStartExam={startExam}
+              onOpenMissed={() => openSection("missed")}
+              onOpenCommon={() => openSection("common")}
               onOpenLesson={openLesson}
               onContinue={() => openLesson(lesson.id)}
+            />
+          ) : view === "missed" ? (
+            <MissedView
+              missedIds={missedIds}
+              onOpen={(ids, i) => openReview("missed", ids, i)}
+              onClearAll={() => setMissedIds([])}
+              onHome={() => setView("home")}
+            />
+          ) : view === "common" ? (
+            <CommonView
+              onOpen={(ids, i) => openReview("common", ids, i)}
+              onHome={() => setView("home")}
             />
           ) : view === "exam" && exam ? (
             <ExamView
@@ -563,36 +784,74 @@ export function App() {
             />
           ) : (
             <QuestionView
-              key={question.id}
-              lesson={lesson}
-              question={question}
-              index={qIndex}
-              picked={progress.picked[question.id]}
-              isDone={!!progress.done[question.id]}
+              key={(reviewEntry?.question ?? question).id}
+              lesson={reviewEntry?.lesson ?? lesson}
+              question={reviewEntry?.question ?? question}
+              index={review ? review.index : qIndex}
+              navTotal={review ? review.ids.length : undefined}
+              reviewLabel={
+                review
+                  ? review.kind === "missed"
+                    ? "Missed Questions"
+                    : "Common Mistakes · غلطات الناس"
+                  : undefined
+              }
+              onBack={
+                review
+                  ? () => {
+                      setView(review.kind);
+                      setReview(null);
+                      window.scrollTo({ top: 0 });
+                    }
+                  : undefined
+              }
+              picked={progress.picked[(reviewEntry?.question ?? question).id]}
+              isDone={!!progress.done[(reviewEntry?.question ?? question).id]}
               doneMap={progress.done}
               pickedMap={progress.picked}
-              onPick={(choice) =>
+              onPick={(choice) => {
+                const q = reviewEntry?.question ?? question;
                 setProgress((p) => ({
                   ...p,
-                  picked: { ...p.picked, [question.id]: choice },
+                  picked: { ...p.picked, [q.id]: choice },
                   done:
-                    choice === question.correct_index
-                      ? { ...p.done, [question.id]: true }
+                    choice === q.correct_index
+                      ? { ...p.done, [q.id]: true }
                       : p.done,
-                }))
-              }
-              onToggleDone={() =>
+                }));
+                if (choice === q.correct_index) markMastered(q.id);
+                else recordMistake(q.id);
+              }}
+              onSelfAssess={(result) => {
+                const q = reviewEntry?.question ?? question;
+                if (result === "mistake") recordMistake(q.id);
+                else markMastered(q.id);
+              }}
+              onToggleDone={() => {
+                const q = reviewEntry?.question ?? question;
                 setProgress((p) => ({
                   ...p,
-                  done: { ...p.done, [question.id]: !p.done[question.id] },
-                }))
-              }
-              onMarkDone={() =>
-                setProgress((p) => ({ ...p, done: { ...p.done, [question.id]: true } }))
-              }
+                  done: { ...p.done, [q.id]: !p.done[q.id] },
+                }));
+              }}
+              onMarkDone={() => {
+                const q = reviewEntry?.question ?? question;
+                setProgress((p) => ({ ...p, done: { ...p.done, [q.id]: true } }));
+              }}
               boardEpoch={boardEpoch}
-              onPrev={() => goToQuestion(qIndex - 1)}
-              onNext={() => goToQuestion(qIndex + 1)}
+              onPrev={() =>
+                review
+                  ? setReview({ ...review, index: Math.max(0, review.index - 1) })
+                  : goToQuestion(qIndex - 1)
+              }
+              onNext={() =>
+                review
+                  ? setReview({
+                      ...review,
+                      index: Math.min(review.ids.length - 1, review.index + 1),
+                    })
+                  : goToQuestion(qIndex + 1)
+              }
               onJump={goToQuestion}
             />
           )}
@@ -613,18 +872,24 @@ function Sidebar({
   done,
   doneCount,
   examScores,
+  missedCount,
   onStartExam,
+  onOpenMissed,
+  onOpenCommon,
   onOpenLesson,
   onHome,
   onResetProgress,
   onHowToUse,
 }: {
-  view: "home" | "question" | "exam";
+  view: "home" | "question" | "exam" | "missed" | "common";
   currentLessonId: string;
   done: Record<string, boolean>;
   doneCount: number;
   examScores: ExamScores | null;
+  missedCount: number;
   onStartExam: () => void;
+  onOpenMissed: () => void;
+  onOpenCommon: () => void;
   onOpenLesson: (id: string) => void;
   onHome: () => void;
   onResetProgress: () => void;
@@ -757,6 +1022,49 @@ function Sidebar({
             </span>
           </button>
         )}
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onOpenMissed}
+            aria-current={view === "missed" ? "true" : undefined}
+            className={`rounded-2xl border p-3 text-left transition-colors ${
+              view === "missed"
+                ? "border-white bg-white text-[#131315]"
+                : "border-white/15 bg-white/[0.06] text-white hover:bg-white/[0.1]"
+            }`}
+          >
+            <span className="flex items-center gap-1.5 text-sm leading-tight font-extrabold">
+              <CircleX className="h-4 w-4 shrink-0 text-[#e3b9df]" />
+              Missed
+              {missedCount > 0 && (
+                <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-xs font-extrabold text-white tabular-nums">
+                  {missedCount}
+                </span>
+              )}
+            </span>
+            <span className={`mt-1 block text-xs font-semibold ${view === "missed" ? "text-[#6d6d74]" : "text-white/55"}`}>
+              Your wrong questions
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCommon}
+            aria-current={view === "common" ? "true" : undefined}
+            className={`rounded-2xl border p-3 text-left transition-colors ${
+              view === "common"
+                ? "border-white bg-white text-[#131315]"
+                : "border-white/15 bg-white/[0.06] text-white hover:bg-white/[0.1]"
+            }`}
+          >
+            <span className="flex items-center gap-1.5 text-sm leading-tight font-extrabold">
+              <Users className="h-4 w-4 shrink-0 text-[#8aaddb]" />
+              <span dir="rtl" lang="ar">غلطات الناس</span>
+            </span>
+            <span className={`mt-1 block text-xs font-semibold ${view === "common" ? "text-[#6d6d74]" : "text-white/55"}`}>
+              Common mistakes
+            </span>
+          </button>
+        </div>
       </div>
 
       <nav aria-label="Lessons" className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
@@ -838,7 +1146,8 @@ function Sidebar({
           <div>
             <p className="mb-2 text-center text-xs leading-relaxed text-white/60">
               Reset everything? This clears all your progress, your
-              saved handwriting for every question, and your Final Boss
+              Missed Questions list, your saved handwriting for every
+              question, and your Final Boss
               best score, and restarts the intro — Tablet recommended +
               tutorial — on your next reload, like a first visit.
             </p>
@@ -887,7 +1196,10 @@ function Home({
   lastLesson,
   lastIndex,
   examScores,
+  missedCount,
   onStartExam,
+  onOpenMissed,
+  onOpenCommon,
   onOpenLesson,
   onContinue,
 }: {
@@ -896,7 +1208,10 @@ function Home({
   lastLesson: Lesson;
   lastIndex: number;
   examScores: ExamScores | null;
+  missedCount: number;
   onStartExam: () => void;
+  onOpenMissed: () => void;
+  onOpenCommon: () => void;
   onOpenLesson: (id: string, index?: number) => void;
   onContinue: () => void;
 }) {
@@ -1081,6 +1396,61 @@ function Home({
         </section>
       )}
 
+      {/* Missed Questions + Common Mistakes */}
+      <div className="mt-7 grid gap-4 sm:grid-cols-2">
+        <button
+          type="button"
+          onClick={onOpenMissed}
+          className="relative overflow-hidden rounded-3xl bg-white p-5 text-left shadow-[0_10px_36px_rgba(19,19,21,0.06)] transition-shadow hover:shadow-[0_14px_40px_rgba(19,19,21,0.1)] sm:p-6"
+        >
+          <span className="flex items-center gap-3">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-red-50 text-red-500">
+              <CircleX className="h-6 w-6" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-2 text-xl font-extrabold">
+                Missed Questions
+                {missedCount > 0 && (
+                  <span className="rounded-full bg-red-500 px-2.5 py-0.5 text-xs font-extrabold text-white tabular-nums">
+                    {missedCount}
+                  </span>
+                )}
+              </span>
+              <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                {missedCount > 0
+                  ? "Questions you got wrong — solve them again, with the video explanation, until they stick."
+                  : "Nothing here yet. Questions you get wrong will wait for you here to review them."}
+              </span>
+            </span>
+            <ArrowRight className="h-5 w-5 shrink-0 text-[var(--dim)]" />
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenCommon}
+          className="relative overflow-hidden rounded-3xl bg-white p-5 text-left shadow-[0_10px_36px_rgba(19,19,21,0.06)] transition-shadow hover:shadow-[0_14px_40px_rgba(19,19,21,0.1)] sm:p-6"
+        >
+          <span className="flex items-center gap-3">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[#e9eff9] text-[#2f5aa8]">
+              <Users className="h-6 w-6" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-2 text-xl font-extrabold">
+                Common Mistakes
+                <span dir="rtl" lang="ar" className="text-base font-extrabold text-[#2f5aa8]">
+                  غلطات الناس
+                </span>
+              </span>
+              <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                The questions students get wrong most — only ones missed by
+                more than one person, updated every time you open it.
+              </span>
+            </span>
+            <ArrowRight className="h-5 w-5 shrink-0 text-[var(--dim)]" />
+          </span>
+        </button>
+      </div>
+
       <div className="mt-7 grid gap-4 sm:grid-cols-3">
         <div className="rounded-3xl bg-[#131315] p-5 text-white">
           <p className="text-xs font-semibold tracking-wider text-white/55 uppercase">Solved</p>
@@ -1203,6 +1573,342 @@ function Home({
           Developed by Omar Wael Omar
         </p>
       </footer>
+    </div>
+  );
+}
+
+
+/* ---------------- Missed Questions ---------------- */
+
+function MissedView({
+  missedIds,
+  onOpen,
+  onClearAll,
+  onHome,
+}: {
+  missedIds: string[];
+  onOpen: (ids: string[], index: number) => void;
+  onClearAll: () => void;
+  onHome: () => void;
+}) {
+  const [confirmClear, setConfirmClear] = useState(false);
+  // Group by lesson, lessons in course order; flat ids in the same
+  // order so review prev/next walks the list as shown.
+  const groups = LESSONS.map((lesson) => ({
+    lesson,
+    entries: lesson.questions
+      .map((question, index) => ({ question, index }))
+      .filter(({ question }) => missedIds.includes(question.id)),
+  })).filter((g) => g.entries.length > 0);
+  const flatIds = groups.flatMap((g) => g.entries.map((e) => e.question.id));
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onHome}
+        className="mb-3 inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-white px-4 text-sm font-bold hover:bg-[#f2f2f4]"
+      >
+        <ArrowLeft className="h-4 w-4" /> All lessons
+      </button>
+      <section className="relative overflow-hidden rounded-3xl bg-[#131315] px-5 py-7 text-white shadow-[0_16px_44px_rgba(19,19,21,0.22)] sm:px-8">
+        <span
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-1.5 bg-[linear-gradient(90deg,#e3b9df,#8aaddb)]"
+        />
+        <div className="flex flex-wrap items-start gap-4">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-red-500/15 text-red-400">
+            <CircleX className="h-8 w-8" />
+          </span>
+          <div className="min-w-0 flex-1 basis-64">
+            <h1 className="flex flex-wrap items-center gap-2.5 text-3xl font-extrabold tracking-tight">
+              Missed Questions
+              {missedIds.length > 0 && (
+                <span className="rounded-full bg-red-500 px-3 py-1 text-sm font-extrabold tabular-nums">
+                  {missedIds.length}
+                </span>
+              )}
+            </h1>
+            <p className="mt-2 max-w-2xl text-base leading-relaxed text-white/70">
+              Every question you got wrong waits for you here — wrong choice,
+              "I made a mistake", or a Final Boss miss. Solve it again on the
+              board, watch its video explanation, and once you get it right
+              it leaves this list by itself.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {missedIds.length === 0 ? (
+        <section className="mt-7 rounded-3xl bg-white px-5 py-10 text-center shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:px-8">
+          <CircleCheck className="mx-auto h-12 w-12 text-emerald-500" />
+          <h2 className="mt-3 text-2xl font-extrabold">No missed questions</h2>
+          <p className="mx-auto mt-2 max-w-md text-base text-[var(--dim)]">
+            <span dir="rtl" lang="ar">لسه مفيش غلطات — كمّل حل، وأي سؤال تغلط فيه هييجي هنا عشان تراجعه بشرحه.</span>
+          </p>
+          <button
+            type="button"
+            onClick={onHome}
+            className="mt-5 inline-flex h-12 items-center gap-2 rounded-2xl bg-[#131315] px-6 text-base font-extrabold text-white hover:opacity-90"
+          >
+            Back to the lessons <ArrowRight className="h-5 w-5" />
+          </button>
+        </section>
+      ) : (
+        <>
+          {groups.map(({ lesson, entries }) => (
+            <section key={lesson.id} className="mt-7">
+              <h2 dir="auto" className="flex flex-wrap items-center gap-2 text-lg font-extrabold">
+                {lesson.title}
+                <span className="rounded-full bg-red-50 px-2.5 py-0.5 text-xs font-extrabold text-red-600 tabular-nums">
+                  {entries.length}
+                </span>
+              </h2>
+              <div className="mt-3 grid gap-3">
+                {entries.map(({ question, index }) => (
+                  <button
+                    key={question.id}
+                    type="button"
+                    onClick={() => onOpen(flatIds, flatIds.indexOf(question.id))}
+                    className="flex w-full min-w-0 items-center gap-3 rounded-3xl bg-white p-4 text-left shadow-[0_8px_30px_rgba(19,19,21,0.05)] transition-shadow hover:shadow-[0_12px_36px_rgba(19,19,21,0.1)] sm:p-5"
+                  >
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-50 text-sm font-extrabold text-red-600 tabular-nums">
+                      {index + 1}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-base font-bold">
+                        {question.instruction}
+                      </span>
+                      <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                        {question.source}
+                        {question.page > 0 ? ` · PDF p. ${question.page}` : ""}
+                        {question.points !== undefined ? ` · ${question.points} points` : ""}
+                      </span>
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#f7eaf5] px-3 py-1.5 text-xs font-extrabold">
+                      <Play className="h-3.5 w-3.5 text-[#b04a9e]" /> Review
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ))}
+          <div className="mt-8 text-center">
+            {confirmClear ? (
+              <span className="inline-flex flex-wrap items-center justify-center gap-2">
+                <span className="text-sm font-semibold text-[var(--dim)]">
+                  Clear all {missedIds.length} missed questions?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClear(false);
+                    onClearAll();
+                  }}
+                  className="rounded-xl bg-red-500 px-4 py-2.5 text-sm font-bold text-white hover:bg-red-400"
+                >
+                  Yes, clear all
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="rounded-xl border border-[var(--border)] bg-white px-4 py-2.5 text-sm font-semibold hover:bg-[#f2f2f4]"
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-[var(--dim)] hover:bg-white hover:text-red-600"
+              >
+                <Trash2 className="h-4 w-4" /> Clear all missed questions
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- Common Mistakes (غلطات الناس) ---------------- */
+
+function CommonView({
+  onOpen,
+  onHome,
+}: {
+  onOpen: (ids: string[], index: number) => void;
+  onHome: () => void;
+}) {
+  const [cache] = useState<CommonCache | null>(loadCommonCache);
+  const [counts, setCounts] = useState<Record<string, number>>(cache?.counts ?? {});
+  const [updatedAt, setUpdatedAt] = useState<number | null>(cache?.at ?? null);
+  const [scanning, setScanning] = useState(false);
+  const [scanned, setScanned] = useState(0);
+  const [scanFailed, setScanFailed] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  // Refresh on open and on demand. Cached counts render instantly;
+  // the scan updates them progressively behind the list.
+  useEffect(() => {
+    let cancelled = false;
+    setScanning(true);
+    setScanned(0);
+    setScanFailed(false);
+    void fetchCommonCounts(
+      loadCommonCache()?.counts ?? {},
+      (partial, n) => {
+        if (cancelled) return;
+        setCounts(partial);
+        setScanned(n);
+      },
+      () => cancelled,
+    ).then(({ counts: fresh, complete }) => {
+      if (cancelled) return;
+      setCounts(fresh);
+      setScanning(false);
+      if (complete) {
+        const at = Date.now();
+        setUpdatedAt(at);
+        try {
+          window.localStorage.setItem(
+            COMMON_CACHE_KEY,
+            JSON.stringify({ at, counts: fresh }),
+          );
+        } catch {
+          /* ignore */
+        }
+      } else {
+        setScanFailed(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTick]);
+
+  const ranked = Object.entries(counts)
+    .filter(([, n]) => n >= COMMON_MIN_COUNT)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([id, n]) => ({ id, n, entry: QUESTION_LOOKUP.get(id) }))
+    .filter((r) => r.entry);
+  const flatIds = ranked.map((r) => r.id);
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onHome}
+        className="mb-3 inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-white px-4 text-sm font-bold hover:bg-[#f2f2f4]"
+      >
+        <ArrowLeft className="h-4 w-4" /> All lessons
+      </button>
+      <section className="relative overflow-hidden rounded-3xl bg-[#131315] px-5 py-7 text-white shadow-[0_16px_44px_rgba(19,19,21,0.22)] sm:px-8">
+        <span
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-1.5 bg-[linear-gradient(90deg,#e3b9df,#8aaddb)]"
+        />
+        <div className="flex flex-wrap items-start gap-4">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-[linear-gradient(135deg,#e3b9df,#8aaddb)] text-[#131315]">
+            <Users className="h-8 w-8" />
+          </span>
+          <div className="min-w-0 flex-1 basis-64">
+            <h1 className="flex flex-wrap items-center gap-2.5 text-3xl font-extrabold tracking-tight">
+              Common Mistakes
+              <span dir="rtl" lang="ar" className="text-2xl font-extrabold text-[#e3b9df]">
+                غلطات الناس
+              </span>
+            </h1>
+            <p className="mt-2 max-w-2xl text-base leading-relaxed text-white/70">
+              The questions students miss most, counted anonymously across
+              everyone solving here — a question only appears once more than
+              one person has got it wrong. The list refreshes every time you
+              open it.
+            </p>
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRefreshTick((t) => t + 1)}
+                disabled={scanning}
+                className="inline-flex h-11 items-center gap-2 rounded-2xl bg-white px-5 text-sm font-extrabold text-[#131315] hover:opacity-90 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${scanning ? "animate-spin" : ""}`} />
+                {scanning ? "Updating…" : "Refresh"}
+              </button>
+              <span className="text-sm font-semibold text-white/55">
+                {scanning
+                  ? `Checking questions… ${scanned}/${TOTAL_QUESTIONS}`
+                  : updatedAt
+                    ? `Last updated ${new Date(updatedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
+                    : ""}
+              </span>
+            </div>
+            {scanning && (
+              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/15">
+                <div
+                  className="h-full rounded-full bg-[#8aaddb] transition-all"
+                  style={{ width: `${Math.round((scanned / TOTAL_QUESTIONS) * 100)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {scanFailed && ranked.length === 0 && !scanning ? (
+        <section className="mt-7 rounded-3xl bg-white px-5 py-10 text-center shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:px-8">
+          <CircleAlert className="mx-auto h-12 w-12 text-[#b04a9e]" />
+          <h2 className="mt-3 text-2xl font-extrabold">Could not load the counts</h2>
+          <p className="mx-auto mt-2 max-w-md text-base text-[var(--dim)]">
+            Check your connection and tap Refresh — your own Missed Questions
+            still work offline.
+          </p>
+        </section>
+      ) : ranked.length === 0 ? (
+        <section className="mt-7 rounded-3xl bg-white px-5 py-10 text-center shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:px-8">
+          <Users className="mx-auto h-12 w-12 text-[#8aaddb]" />
+          <h2 className="mt-3 text-2xl font-extrabold">
+            {scanning ? "Checking what people miss…" : "Nothing here yet"}
+          </h2>
+          <p className="mx-auto mt-2 max-w-md text-base text-[var(--dim)]">
+            <span dir="rtl" lang="ar">
+              لسه مفيش سؤال اتغلط فيه من أكتر من واحد — أول ما ده يحصل هيظهر هنا على طول.
+            </span>
+          </p>
+        </section>
+      ) : (
+        <div className="mt-7 grid gap-3">
+          {ranked.map(({ id, n, entry }, rank) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onOpen(flatIds, rank)}
+              className="flex w-full min-w-0 items-center gap-3 rounded-3xl bg-white p-4 text-left shadow-[0_8px_30px_rgba(19,19,21,0.05)] transition-shadow hover:shadow-[0_12px_36px_rgba(19,19,21,0.1)] sm:p-5"
+            >
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#e9eff9] text-sm font-extrabold text-[#2f5aa8] tabular-nums">
+                {rank + 1}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-base font-bold">
+                  {entry?.question.instruction}
+                </span>
+                <span dir="auto" className="mt-0.5 block truncate text-sm text-[var(--dim)]">
+                  {entry?.lesson.title} · Question {(entry?.index ?? 0) + 1} ·{" "}
+                  {entry?.question.source}
+                </span>
+              </span>
+              <span className="shrink-0 rounded-full bg-red-50 px-3 py-1.5 text-xs font-extrabold whitespace-nowrap text-red-600">
+                <span dir="rtl" lang="ar">اتغلط فيه {n} مرة</span>
+              </span>
+              <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-[#f7eaf5] px-3 py-1.5 text-xs font-extrabold sm:inline-flex">
+                <Play className="h-3.5 w-3.5 text-[#b04a9e]" /> Solve it
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -1734,11 +2440,15 @@ function QuestionView({
   lesson,
   question,
   index,
+  navTotal,
+  reviewLabel,
+  onBack,
   picked,
   isDone,
   doneMap,
   pickedMap,
   onPick,
+  onSelfAssess,
   onToggleDone,
   onMarkDone,
   boardEpoch,
@@ -1749,11 +2459,15 @@ function QuestionView({
   lesson: Lesson;
   question: Question;
   index: number;
+  navTotal?: number;
+  reviewLabel?: string;
+  onBack?: () => void;
   picked: number | undefined;
   isDone: boolean;
   doneMap: Record<string, boolean>;
   pickedMap: Record<string, number>;
   onPick: (choice: number) => void;
+  onSelfAssess?: (result: "match" | "mistake") => void;
   onToggleDone: () => void;
   onMarkDone: () => void;
   boardEpoch: number;
@@ -1772,12 +2486,14 @@ function QuestionView({
   const [stepsShown, setStepsShown] = useState(0);
   const [selfAssessed, setSelfAssessed] = useState<"match" | "mistake" | null>(null);
 
-  const total = lesson.questions.length;
+  const total = navTotal ?? lesson.questions.length;
+  const inReview = navTotal !== undefined;
   const pickedCorrect = picked !== undefined && picked === question.correct_index;
   const pickedWrong = picked !== undefined && picked !== question.correct_index;
 
   const selfAssess = (result: "match" | "mistake") => {
     setSelfAssessed(result);
+    onSelfAssess?.(result);
     if (result === "match") {
       onMarkDone();
     } else if (isDone) {
@@ -1799,6 +2515,16 @@ function QuestionView({
   return (
     <div>
       {/* Header */}
+      {onBack && (
+        <button
+          type="button"
+          onClick={onBack}
+          className="mb-3 inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-white px-4 text-sm font-bold hover:bg-[#f2f2f4]"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to {reviewLabel ?? "the list"}
+        </button>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <p
           dir="auto"
@@ -1862,6 +2588,7 @@ function QuestionView({
             <Check className="h-4 w-4" />
             {isDone ? "Done" : "Mark as done"}
           </button>
+          {!inReview && (
           <button
             type="button"
             onClick={() => setIndexOpen((v) => !v)}
@@ -1871,6 +2598,7 @@ function QuestionView({
             <LayoutGrid className="h-4 w-4 text-[#2f5aa8]" />
             All questions
           </button>
+          )}
         </div>
         {hintOpen && (
           <p className="mt-4 rounded-2xl bg-[#f7eaf5] px-4 py-3 text-sm leading-relaxed">
@@ -2051,10 +2779,16 @@ function QuestionView({
           <ChevronRight className="h-5 w-5" />
         </button>
       </nav>
-      {index === total - 1 && (
+      {index === total - 1 && !inReview && (
         <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[#2f5aa8]">
           <Flag className="h-4 w-4" /> End of {lesson.title} — pick the next lesson from the
           menu.
+        </p>
+      )}
+      {index === total - 1 && inReview && onBack && (
+        <p className="mt-3 flex items-center gap-2 text-sm font-semibold text-[#2f5aa8]">
+          <Flag className="h-4 w-4" /> Last one in {reviewLabel ?? "this list"} — go back to
+          the list when you are done.
         </p>
       )}
     </div>
