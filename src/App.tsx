@@ -151,60 +151,97 @@ function loadCommonCache(): CommonCache | null {
 }
 
 /* Abacus has no namespace-list endpoint, so counts are read per
-   question id. To stay gentle (documented limit: 30 requests / 10s
-   per IP) this scans with bounded concurrency, reports progress so
-   the list can render progressively, backs off on 429, and caches
-   the result in localStorage — reopening shows the cached list
-   instantly while a fresh scan runs behind it. */
+   question id. A question nobody has missed yet has no counter key,
+   so Abacus answers 404 {"error":"Key not found"} — that is a count
+   of zero, not a failure. The documented limit is 30 requests / 10s
+   per IP, and a full scan is one request per question, so a fast
+   scan inevitably trips 429s partway through. Failed ids are
+   therefore collected and retried in slower rounds after the
+   rate-limit window resets, instead of failing the whole scan:
+   whatever resolved renders progressively, is cached in
+   localStorage, and only a scan where nothing resolved at all is
+   reported as an error. */
 async function fetchCommonCounts(
   previous: Record<string, number>,
   onProgress: (counts: Record<string, number>, scanned: number) => void,
   isCancelled: () => boolean,
-): Promise<{ counts: Record<string, number>; complete: boolean }> {
+): Promise<{
+  counts: Record<string, number>;
+  complete: boolean;
+  resolved: number;
+  failures: number;
+}> {
   const ids = [...QUESTION_LOOKUP.keys()];
   const counts: Record<string, number> = { ...previous };
-  let cursor = 0;
-  let scanned = 0;
-  let failures = 0;
-  const worker = async () => {
-    while (!isCancelled()) {
-      const i = cursor++;
-      if (i >= ids.length) return;
-      const id = ids[i] as string;
-      try {
-        let res = await fetch(
-          `https://abacus.jasoncameron.dev/get/${WRONG_COUNTER_NAMESPACE}/${id}`,
-        );
-        if (res.status === 429) {
-          await new Promise((r) => setTimeout(r, 3000));
-          if (isCancelled()) return;
-          res = await fetch(
+  const resolvedIds = new Set<string>();
+
+  const reportProgress = () => {
+    onProgress({ ...counts }, resolvedIds.size);
+  };
+
+  /* One pass over `pending`. Returns the ids that hit a genuine
+     failure (429 / 5xx / network) and should be retried later;
+     404 (no counter yet) and 200 both resolve the id. */
+  const scanRound = async (
+    pending: string[],
+    concurrency: number,
+  ): Promise<string[]> => {
+    const failed: string[] = [];
+    let cursor = 0;
+    const worker = async () => {
+      while (!isCancelled()) {
+        const i = cursor++;
+        if (i >= pending.length) return;
+        const id = pending[i] as string;
+        try {
+          const res = await fetch(
             `https://abacus.jasoncameron.dev/get/${WRONG_COUNTER_NAMESPACE}/${id}`,
           );
-        }
-        if (res.status === 404) {
-          delete counts[id];
-        } else if (res.ok) {
-          const data = (await res.json()) as { value?: unknown };
-          if (typeof data.value === "number" && data.value > 0) {
-            counts[id] = data.value;
-          } else {
+          if (res.status === 404) {
             delete counts[id];
+            resolvedIds.add(id);
+          } else if (res.ok) {
+            const data = (await res.json()) as { value?: unknown };
+            if (typeof data.value === "number" && data.value > 0) {
+              counts[id] = data.value;
+            } else {
+              delete counts[id];
+            }
+            resolvedIds.add(id);
+          } else {
+            failed.push(id);
           }
-        } else {
-          failures++;
+        } catch {
+          failed.push(id);
         }
-      } catch {
-        failures++;
+        if (resolvedIds.size % 20 === 0) reportProgress();
       }
-      scanned++;
-      if (scanned % 20 === 0 || scanned === ids.length) {
-        onProgress({ ...counts }, scanned);
-      }
-    }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, pending.length) }, () =>
+        worker(),
+      ),
+    );
+    reportProgress();
+    return failed;
   };
-  await Promise.all(Array.from({ length: 10 }, () => worker()));
-  return { counts, complete: failures === 0 && scanned >= ids.length };
+
+  let pending = await scanRound(ids, 6);
+  /* Retry rounds: wait out the 10s rate-limit window, then re-ask
+     only for the ids that failed, more gently each time. */
+  for (const concurrency of [4, 2]) {
+    if (pending.length === 0 || isCancelled()) break;
+    await new Promise((r) => setTimeout(r, 11000));
+    if (isCancelled()) break;
+    pending = await scanRound(pending, concurrency);
+  }
+
+  return {
+    counts,
+    complete: pending.length === 0 && resolvedIds.size >= ids.length,
+    resolved: resolvedIds.size,
+    failures: pending.length,
+  };
 }
 
 type ReviewKind = "missed" | "common";
@@ -1748,6 +1785,7 @@ function CommonView({
   const [scanning, setScanning] = useState(false);
   const [scanned, setScanned] = useState(0);
   const [scanFailed, setScanFailed] = useState(false);
+  const [partialFailures, setPartialFailures] = useState(0);
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Refresh on open and on demand. Cached counts render instantly;
@@ -1757,6 +1795,7 @@ function CommonView({
     setScanning(true);
     setScanned(0);
     setScanFailed(false);
+    setPartialFailures(0);
     void fetchCommonCounts(
       loadCommonCache()?.counts ?? {},
       (partial, n) => {
@@ -1765,23 +1804,29 @@ function CommonView({
         setScanned(n);
       },
       () => cancelled,
-    ).then(({ counts: fresh, complete }) => {
+    ).then(({ counts: fresh, resolved, failures }) => {
       if (cancelled) return;
       setCounts(fresh);
       setScanning(false);
-      if (complete) {
-        const at = Date.now();
-        setUpdatedAt(at);
-        try {
-          window.localStorage.setItem(
-            COMMON_CACHE_KEY,
-            JSON.stringify({ at, counts: fresh }),
-          );
-        } catch {
-          /* ignore */
-        }
-      } else {
+      if (resolved === 0) {
+        /* Nothing came back at all (offline / service down) — that
+           is the only case shown as a load error. */
         setScanFailed(true);
+        return;
+      }
+      /* Partial failures keep the list: unresolved ids simply keep
+         their previously cached count (or stay absent), and the
+         result is still worth caching. */
+      setPartialFailures(failures);
+      const at = Date.now();
+      setUpdatedAt(at);
+      try {
+        window.localStorage.setItem(
+          COMMON_CACHE_KEY,
+          JSON.stringify({ at, counts: fresh }),
+        );
+      } catch {
+        /* ignore */
       }
     });
     return () => {
@@ -1856,6 +1901,13 @@ function CommonView({
           </div>
         </div>
       </section>
+
+      {partialFailures > 0 && !scanning && (
+        <p className="mt-4 rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
+          {partialFailures} question{partialFailures === 1 ? "" : "s"} could
+          not be checked this time — tap Refresh to try those again.
+        </p>
+      )}
 
       {scanFailed && ranked.length === 0 && !scanning ? (
         <section className="mt-7 rounded-3xl bg-white px-5 py-10 text-center shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:px-8">
