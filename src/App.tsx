@@ -43,6 +43,22 @@ import {
 // transparent background so it blends into the site palette.
 import { omarLogo, omarLogoMarkWhite, omarLogoWhite } from "./assets/logos";
 
+// Click counters for Omar's personal-site dashboard (Abacus counter API).
+// EXPORT-ONLY: this fetch must NOT be added to the Muse Space copy, which
+// keeps zero external requests so sharing stays unblocked. Fire-and-forget:
+// never blocks the button, fails silently offline.
+const COUNTER_NAMESPACE = "omar-math1-od6kksn1zj";
+function countClick(counter: "tutorial-skip" | "start-solving") {
+  try {
+    void fetch(
+      `https://abacus.jasoncameron.dev/hit/${COUNTER_NAMESPACE}/${counter}`,
+      { keepalive: true },
+    ).catch(() => {});
+  } catch {
+    /* ignore */
+  }
+}
+
 
 interface Progress {
   done: Record<string, boolean>;
@@ -1678,7 +1694,14 @@ function Tutorial({ onClose }: { onClose: () => void }) {
             </button>
             <button
               type="button"
-              onClick={() => (isLast ? onClose() : setStep((n) => Math.min(total - 1, n + 1)))}
+              onClick={() => {
+                if (isLast) {
+                  countClick("start-solving");
+                  onClose();
+                } else {
+                  setStep((n) => Math.min(total - 1, n + 1));
+                }
+              }}
               className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl bg-[#131315] px-6 text-base font-bold text-white sm:h-14"
             >
               {isLast ? "يلا نبدأ" : "اللي بعده"}
@@ -1689,7 +1712,10 @@ function Tutorial({ onClose }: { onClose: () => void }) {
           {/* Skip stays big and unmissable on every step. */}
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              countClick("tutorial-skip");
+              onClose();
+            }}
             className="mt-3 flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-[#e3b9df] px-6 text-lg font-extrabold text-[#131315] transition-colors hover:bg-[#dcabd6]"
           >
             <SkipForward className="h-6 w-6 -scale-x-100" />
