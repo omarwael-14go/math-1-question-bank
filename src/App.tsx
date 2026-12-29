@@ -70,25 +70,40 @@ function countClick(counter: "tutorial-skip" | "start-solving") {
    Getting a missed question right removes it (mastered).
 
    Common Mistakes (غلطات الناس) aggregates wrong answers across
-   visitors with the Abacus counter API: one counter per question id
-   in a separate namespace, incremented at most once per device per
-   question ever (a localStorage counted-set dedupes), fire-and-forget
-   and silent on failure. Only the question id is sent — no personal
-   data. EXPORT-ONLY like countClick above: the Muse Space copy must
-   NOT fetch these counters (zero external requests there); its
-   Common Mistakes section just points at the live site. */
+   visitors in a packed blob on keyvalue.immanuel.co (anonymous
+   app key, no account): one character per question — its index in
+   the alphabet below is how many devices got it wrong (capped at
+   63) — in fixed question order (LESSONS order; append new
+   questions at the end, never reorder, or counts shift). The value
+   travels in the URL path, which caps it around 220 characters, so
+   the blob is split into shards of 178 questions read in parallel
+   (2 requests total, replacing the old 355-request Abacus scan
+   that tripped its 30-req/10s rate limit). A wrong answer does a
+   read-modify-write of its shard (races are acceptable at this
+   scale), at most once per device per question ever (a
+   localStorage counted-set dedupes), fire-and-forget and silent on
+   failure. No personal data is sent. EXPORT-ONLY like countClick
+   above: the Muse Space copy must NOT fetch this blob (zero
+   external requests there); its Common Mistakes section just
+   points at the live site. */
 const MISSED_STORAGE_KEY = "math1-question-bank:missed:v1";
 const WRONG_COUNTED_KEY = "math1-question-bank:wrong-counted:v1";
 const COMMON_CACHE_KEY = "math1-question-bank:common-cache:v1";
-const WRONG_COUNTER_NAMESPACE = "omar-math1-wrong-x7k2p9q4";
+const COMMON_APP_KEY = "ct7r64l6";
+const COMMON_SHARD_SIZE = 178;
+const COMMON_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const COMMON_MIN_COUNT = 2; // more than one person/device
 
 const QUESTION_LOOKUP = new Map<string, { lesson: Lesson; question: Question; index: number }>();
+const QUESTION_ORDER: string[] = [];
 for (const lesson of LESSONS) {
   lesson.questions.forEach((question, index) => {
     QUESTION_LOOKUP.set(question.id, { lesson, question, index });
+    QUESTION_ORDER.push(question.id);
   });
 }
+const COMMON_SHARDS = Math.ceil(QUESTION_ORDER.length / COMMON_SHARD_SIZE);
 
 function loadIdList(key: string): string[] {
   try {
@@ -112,16 +127,95 @@ function saveIdList(key: string, ids: string[]) {
   }
 }
 
-/* Count this device once per question, ever, toward Common Mistakes. */
+/* The blob service occasionally answers 503, so reads and writes
+   retry a few times. A failed read must never be treated as an
+   all-zero blob — that would wipe everyone else's counts on the
+   next write — so callers only write after a successful read. */
+async function commonFetch(url: string, init?: RequestInit): Promise<Response> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, init);
+      if (res.ok) return res;
+      lastError = new Error(`HTTP ${res.status}`);
+      if (res.status < 500) break;
+    } catch (e) {
+      lastError = e;
+    }
+    if (attempt < 2) {
+      await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+    }
+  }
+  throw lastError ?? new Error("fetch failed");
+}
+
+function commonShardUrl(shard: number): string {
+  return `https://keyvalue.immanuel.co/api/KeyVal/GetValue/${COMMON_APP_KEY}/c${shard}`;
+}
+
+/* Read one shard as an array of counts. An empty value means the
+   shard was never written (all zero); anything malformed throws so
+   a write never builds on garbage. */
+async function readCommonShard(shard: number): Promise<number[]> {
+  const size = Math.min(
+    COMMON_SHARD_SIZE,
+    QUESTION_ORDER.length - shard * COMMON_SHARD_SIZE,
+  );
+  const res = await commonFetch(commonShardUrl(shard));
+  const raw = (await res.json()) as unknown;
+  if (raw === "" || raw === null) return new Array(size).fill(0);
+  if (typeof raw !== "string") throw new Error("bad blob");
+  const counts: number[] = [];
+  for (let i = 0; i < size; i++) {
+    const v = COMMON_ALPHABET.indexOf(raw[i] ?? "A");
+    if (v < 0) throw new Error("bad blob");
+    counts.push(v);
+  }
+  return counts;
+}
+
+async function writeCommonShard(shard: number, counts: number[]): Promise<void> {
+  const packed = counts
+    .map((n) => COMMON_ALPHABET[Math.min(n, COMMON_ALPHABET.length - 1)])
+    .join("");
+  /* Value travels in the path; the dummy body keeps the POST a
+     simple request (no preflight) with a Content-Length, which
+     this service requires. */
+  await commonFetch(
+    `https://keyvalue.immanuel.co/api/KeyVal/UpdateValue/${COMMON_APP_KEY}/c${shard}/${packed}`,
+    { method: "POST", body: "x", keepalive: true },
+  );
+}
+
+const wrongCountInFlight = new Set<string>();
+
+/* Count this device once per question, ever, toward Common
+   Mistakes. The device is only marked counted after the write
+   lands, so a failed attempt can still count on a later mistake. */
 function countWrongOnce(questionId: string) {
   try {
-    const counted = loadIdList(WRONG_COUNTED_KEY);
-    if (counted.includes(questionId)) return;
-    saveIdList(WRONG_COUNTED_KEY, [...counted, questionId]);
-    void fetch(
-      `https://abacus.jasoncameron.dev/hit/${WRONG_COUNTER_NAMESPACE}/${questionId}`,
-      { keepalive: true },
-    ).catch(() => {});
+    if (wrongCountInFlight.has(questionId)) return;
+    if (loadIdList(WRONG_COUNTED_KEY).includes(questionId)) return;
+    const orderIndex = QUESTION_ORDER.indexOf(questionId);
+    if (orderIndex < 0) return;
+    wrongCountInFlight.add(questionId);
+    void (async () => {
+      try {
+        const shard = Math.floor(orderIndex / COMMON_SHARD_SIZE);
+        const counts = await readCommonShard(shard);
+        const i = orderIndex % COMMON_SHARD_SIZE;
+        counts[i] = Math.min((counts[i] ?? 0) + 1, COMMON_ALPHABET.length - 1);
+        await writeCommonShard(shard, counts);
+        saveIdList(WRONG_COUNTED_KEY, [
+          ...loadIdList(WRONG_COUNTED_KEY),
+          questionId,
+        ]);
+      } catch {
+        /* silent — Common Mistakes is best-effort */
+      } finally {
+        wrongCountInFlight.delete(questionId);
+      }
+    })();
   } catch {
     /* ignore */
   }
@@ -150,98 +244,26 @@ function loadCommonCache(): CommonCache | null {
   }
 }
 
-/* Abacus has no namespace-list endpoint, so counts are read per
-   question id. A question nobody has missed yet has no counter key,
-   so Abacus answers 404 {"error":"Key not found"} — that is a count
-   of zero, not a failure. The documented limit is 30 requests / 10s
-   per IP, and a full scan is one request per question, so a fast
-   scan inevitably trips 429s partway through. Failed ids are
-   therefore collected and retried in slower rounds after the
-   rate-limit window resets, instead of failing the whole scan:
-   whatever resolved renders progressively, is cached in
-   localStorage, and only a scan where nothing resolved at all is
-   reported as an error. */
-async function fetchCommonCounts(
-  previous: Record<string, number>,
-  onProgress: (counts: Record<string, number>, scanned: number) => void,
-  isCancelled: () => boolean,
-): Promise<{
-  counts: Record<string, number>;
-  complete: boolean;
-  resolved: number;
-  failures: number;
-}> {
-  const ids = [...QUESTION_LOOKUP.keys()];
-  const counts: Record<string, number> = { ...previous };
-  const resolvedIds = new Set<string>();
-
-  const reportProgress = () => {
-    onProgress({ ...counts }, resolvedIds.size);
-  };
-
-  /* One pass over `pending`. Returns the ids that hit a genuine
-     failure (429 / 5xx / network) and should be retried later;
-     404 (no counter yet) and 200 both resolve the id. */
-  const scanRound = async (
-    pending: string[],
-    concurrency: number,
-  ): Promise<string[]> => {
-    const failed: string[] = [];
-    let cursor = 0;
-    const worker = async () => {
-      while (!isCancelled()) {
-        const i = cursor++;
-        if (i >= pending.length) return;
-        const id = pending[i] as string;
-        try {
-          const res = await fetch(
-            `https://abacus.jasoncameron.dev/get/${WRONG_COUNTER_NAMESPACE}/${id}`,
-          );
-          if (res.status === 404) {
-            delete counts[id];
-            resolvedIds.add(id);
-          } else if (res.ok) {
-            const data = (await res.json()) as { value?: unknown };
-            if (typeof data.value === "number" && data.value > 0) {
-              counts[id] = data.value;
-            } else {
-              delete counts[id];
-            }
-            resolvedIds.add(id);
-          } else {
-            failed.push(id);
-          }
-        } catch {
-          failed.push(id);
-        }
-        if (resolvedIds.size % 20 === 0) reportProgress();
+/* All counts in COMMON_SHARDS parallel requests (currently 2),
+   instead of one request per question. Throws only if a shard
+   cannot be read after retries — the caller then keeps showing
+   the cached list and reports the failure honestly. */
+async function fetchCommonCounts(): Promise<Record<string, number>> {
+  const shards = await Promise.all(
+    Array.from({ length: COMMON_SHARDS }, (_, shard) =>
+      readCommonShard(shard),
+    ),
+  );
+  const counts: Record<string, number> = {};
+  shards.forEach((shardCounts, shard) => {
+    shardCounts.forEach((n, i) => {
+      if (n > 0) {
+        const id = QUESTION_ORDER[shard * COMMON_SHARD_SIZE + i];
+        if (id) counts[id] = n;
       }
-    };
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, pending.length) }, () =>
-        worker(),
-      ),
-    );
-    reportProgress();
-    return failed;
-  };
-
-  let pending = await scanRound(ids, 6);
-  /* Retry rounds: wait out the 10s rate-limit window, then re-ask
-     only for the ids that failed, more gently each time. */
-  for (const concurrency of [4, 2]) {
-    if (pending.length === 0 || isCancelled()) break;
-    await new Promise((r) => setTimeout(r, 11000));
-    if (isCancelled()) break;
-    pending = await scanRound(pending, concurrency);
-  }
-
-  return {
-    counts,
-    complete: pending.length === 0 && resolvedIds.size >= ids.length,
-    resolved: resolvedIds.size,
-    failures: pending.length,
-  };
+    });
+  });
+  return counts;
 }
 
 type ReviewKind = "missed" | "common";
@@ -1782,53 +1804,38 @@ function CommonView({
   const [cache] = useState<CommonCache | null>(loadCommonCache);
   const [counts, setCounts] = useState<Record<string, number>>(cache?.counts ?? {});
   const [updatedAt, setUpdatedAt] = useState<number | null>(cache?.at ?? null);
-  const [scanning, setScanning] = useState(false);
-  const [scanned, setScanned] = useState(0);
-  const [scanFailed, setScanFailed] = useState(false);
-  const [partialFailures, setPartialFailures] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
 
   // Refresh on open and on demand. Cached counts render instantly;
-  // the scan updates them progressively behind the list.
+  // the fresh blob (2 parallel requests) replaces them behind the
+  // list. A real failure keeps the cached list and says so.
   useEffect(() => {
     let cancelled = false;
-    setScanning(true);
-    setScanned(0);
-    setScanFailed(false);
-    setPartialFailures(0);
-    void fetchCommonCounts(
-      loadCommonCache()?.counts ?? {},
-      (partial, n) => {
+    setLoading(true);
+    setLoadFailed(false);
+    void fetchCommonCounts()
+      .then((fresh) => {
         if (cancelled) return;
-        setCounts(partial);
-        setScanned(n);
-      },
-      () => cancelled,
-    ).then(({ counts: fresh, resolved, failures }) => {
-      if (cancelled) return;
-      setCounts(fresh);
-      setScanning(false);
-      if (resolved === 0) {
-        /* Nothing came back at all (offline / service down) — that
-           is the only case shown as a load error. */
-        setScanFailed(true);
-        return;
-      }
-      /* Partial failures keep the list: unresolved ids simply keep
-         their previously cached count (or stay absent), and the
-         result is still worth caching. */
-      setPartialFailures(failures);
-      const at = Date.now();
-      setUpdatedAt(at);
-      try {
-        window.localStorage.setItem(
-          COMMON_CACHE_KEY,
-          JSON.stringify({ at, counts: fresh }),
-        );
-      } catch {
-        /* ignore */
-      }
-    });
+        setCounts(fresh);
+        const at = Date.now();
+        setUpdatedAt(at);
+        try {
+          window.localStorage.setItem(
+            COMMON_CACHE_KEY,
+            JSON.stringify({ at, counts: fresh }),
+          );
+        } catch {
+          /* ignore */
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -1876,40 +1883,32 @@ function CommonView({
               <button
                 type="button"
                 onClick={() => setRefreshTick((t) => t + 1)}
-                disabled={scanning}
+                disabled={loading}
                 className="inline-flex h-11 items-center gap-2 rounded-2xl bg-white px-5 text-sm font-extrabold text-[#131315] hover:opacity-90 disabled:opacity-50"
               >
-                <RefreshCw className={`h-4 w-4 ${scanning ? "animate-spin" : ""}`} />
-                {scanning ? "Updating…" : "Refresh"}
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                {loading ? "Updating…" : "Refresh"}
               </button>
               <span className="text-sm font-semibold text-white/55">
-                {scanning
-                  ? `Checking questions… ${scanned}/${TOTAL_QUESTIONS}`
+                {loading
+                  ? "Checking what people miss…"
                   : updatedAt
                     ? `Last updated ${new Date(updatedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
                     : ""}
               </span>
             </div>
-            {scanning && (
-              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/15">
-                <div
-                  className="h-full rounded-full bg-[#8aaddb] transition-all"
-                  style={{ width: `${Math.round((scanned / TOTAL_QUESTIONS) * 100)}%` }}
-                />
-              </div>
-            )}
           </div>
         </div>
       </section>
 
-      {partialFailures > 0 && !scanning && (
+      {loadFailed && ranked.length > 0 && !loading && (
         <p className="mt-4 rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
-          {partialFailures} question{partialFailures === 1 ? "" : "s"} could
-          not be checked this time — tap Refresh to try those again.
+          Could not refresh the counts just now — showing the last saved
+          list. Tap Refresh to try again.
         </p>
       )}
 
-      {scanFailed && ranked.length === 0 && !scanning ? (
+      {loadFailed && ranked.length === 0 && !loading ? (
         <section className="mt-7 rounded-3xl bg-white px-5 py-10 text-center shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:px-8">
           <CircleAlert className="mx-auto h-12 w-12 text-[#b04a9e]" />
           <h2 className="mt-3 text-2xl font-extrabold">Could not load the counts</h2>
@@ -1922,7 +1921,7 @@ function CommonView({
         <section className="mt-7 rounded-3xl bg-white px-5 py-10 text-center shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:px-8">
           <Users className="mx-auto h-12 w-12 text-[#8aaddb]" />
           <h2 className="mt-3 text-2xl font-extrabold">
-            {scanning ? "Checking what people miss…" : "Nothing here yet"}
+            {loading ? "Checking what people miss…" : "Nothing here yet"}
           </h2>
           <p className="mx-auto mt-2 max-w-md text-base text-[var(--dim)]">
             <span dir="rtl" lang="ar">
@@ -1952,7 +1951,7 @@ function CommonView({
                 </span>
               </span>
               <span className="shrink-0 rounded-full bg-red-50 px-3 py-1.5 text-xs font-extrabold whitespace-nowrap text-red-600">
-                <span dir="rtl" lang="ar">اتغلط فيه {n} مرة</span>
+                <span dir="rtl" lang="ar">اتغلط فيه {n >= COMMON_ALPHABET.length - 1 ? `${n}+` : n} مرة</span>
               </span>
               <span className="hidden shrink-0 items-center gap-1.5 rounded-full bg-[#f7eaf5] px-3 py-1.5 text-xs font-extrabold sm:inline-flex">
                 <Play className="h-3.5 w-3.5 text-[#b04a9e]" /> Solve it
