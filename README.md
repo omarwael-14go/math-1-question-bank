@@ -1,10 +1,18 @@
 # Math 1 Question Bank
 
-Mathematics (I) study site: all 344 questions from the SIM_2026 course
-notes (Chapter 3 Geometry excluded), organized lesson by lesson, with a
-smart board for handwritten steps (zoom/pan, lock zoom, per-question
-handwriting saved on the visitor's device), solution steps, last-step
-multiple choices, and progress that resumes where each visitor left off.
+Mathematics (I) study site: 355 questions across 18 sections — the
+SIM_2026 course notes (Chapter 3 Geometry excluded) plus last year's
+final exam — organized lesson by lesson, with a collapsible smart
+board for handwritten steps (zoom/pan, lock zoom, per-question
+handwriting saved on the visitor's device; collapse preference is
+global and persisted), last-step multiple choices that lock on pick
+and then reveal the full solution steps, and progress that resumes
+where each visitor left off. Explanation videos are locked until a
+question is solved («حل الأول عشان يفتح»); the urgent button
+(«مستعجل مفيش وقت عايز الفيديو دلوقتي») opens the video early and
+marks the question yellow («مستعجل», neither correct nor wrong,
+choices locked for that visit) until it is solved for real on a
+later visit.
 
 Developed by Omar Wael Omar.
 
@@ -38,8 +46,7 @@ Every later push to the main branch redeploys automatically.
 ## Missed Questions + Common Mistakes counters
 
 - **Missed Questions** is local only: ids of questions a visitor got
-  wrong (wrong choice, "I made a mistake", or a Final Boss wrong
-  answer) live in localStorage under `math1-question-bank:missed:v1`.
+  wrong (wrong choice or a Final Boss wrong answer) live in localStorage under `math1-question-bank:missed:v1`.
   Progress/handwriting keys are untouched; getting one right removes it.
 - **Common Mistakes (غلطات الناس)** counts wrong answers across
   visitors in a packed blob on
@@ -68,3 +75,13 @@ Every later push to the main branch redeploys automatically.
   Questions works fully and Common Mistakes points to the live site
   instead of fetching. Never copy the counter helpers into the
   Space.
+
+## Link preview image
+
+`scripts/og.png.b64` is the 1200x630 og:image (decoded to
+`public/og.png` at build by `scripts/decode-og.mjs`). All essential
+content (logo, title, 355 questions / 18 sections) sits in the
+center square-safe zone so WhatsApp's cropped thumbnail keeps it
+fully visible. WhatsApp caches previews per URL, so old chats keep
+the old image; new sends pick up the new one (a one-time cache-bust
+query on the shared URL forces a refresh).

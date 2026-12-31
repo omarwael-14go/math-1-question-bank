@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2, Maximize, Pause, Play, RotateCcw, X } from "lucide-react";
+import { Loader2, Lock, Maximize, Pause, Play, RotateCcw, X, Zap } from "lucide-react";
 import { Tex } from "./Tex";
 import type { Explanation } from "../data/explanations";
 
@@ -25,12 +25,18 @@ export function ExplanationPlayer({
   explanation,
   questionId,
   totalHint,
+  locked,
+  onUrgent,
 }: {
   /** Embedded explanation (pilot 3). Omit for lazy-loaded ones. */
   explanation?: Explanation;
   /** Lazy mode: fetch explanations/<questionId>.json on first open. */
   questionId?: string;
   totalHint?: number;
+  /** Locked until solved: greyed «حل الأول عشان يفتح» button plus an
+   * urgent button that opens now and marks the question yellow. */
+  locked?: boolean;
+  onUrgent?: () => void;
 }) {
   const [loaded, setLoaded] = useState<Explanation | null>(null);
   const [loading, setLoading] = useState(false);
@@ -254,6 +260,47 @@ export function ExplanationPlayer({
         }}
       />
       {!open ? (
+        locked ? (
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              disabled
+              aria-disabled="true"
+              className="flex min-h-14 cursor-not-allowed items-center justify-center gap-2.5 rounded-2xl bg-[#e8e8ea] px-5 py-3 text-center text-base font-extrabold text-[#8a8a91]"
+            >
+              <Lock className="h-5 w-5 shrink-0" />
+              <span dir="rtl" lang="ar">حل الأول عشان يفتح</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                onUrgent?.();
+                if (steps.length > 0) {
+                  setOpen(true);
+                  loadSegment(0, true);
+                } else {
+                  pendingPlayRef.current = true;
+                  if (!(await ensureLoaded())) pendingPlayRef.current = false;
+                }
+              }}
+              aria-expanded={false}
+              className="flex min-h-14 items-center justify-center gap-2.5 rounded-2xl border-2 border-amber-400 bg-amber-100 px-5 py-3 text-center text-base font-extrabold text-amber-900 transition-transform active:scale-[0.99]"
+            >
+              {loading ? (
+                <Loader2 className="h-5 w-5 shrink-0 animate-spin" />
+              ) : (
+                <Zap className="h-5 w-5 shrink-0" />
+              )}
+              <span dir="rtl" lang="ar">
+                {loading
+                  ? "بيحمّل الشرح…"
+                  : loadError
+                    ? "دوس تاني عشان الشرح يشتغل"
+                    : "مستعجل مفيش وقت عايز الفيديو دلوقتي"}
+              </span>
+            </button>
+          </div>
+        ) : (
         <button
           type="button"
           onClick={async () => {
@@ -287,6 +334,7 @@ export function ExplanationPlayer({
             {fmt(total)}
           </span>
         </button>
+        )
       ) : (
         <div
           ref={frameRef}

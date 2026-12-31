@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   Lightbulb,
   ListChecks,
+  Lock,
   Menu,
   PenLine,
   Play,
@@ -64,8 +65,8 @@ function countClick(counter: "tutorial-skip" | "start-solving") {
 
 /* ---------------- Missed Questions + Common Mistakes ----------------
    Missed Questions is local only: question ids the visitor got wrong
-   (wrong last-step choice, or "I made a mistake" in self-assessment,
-   including Final Boss wrong answers), saved in this browser under
+   (wrong last-step choice, including Final Boss wrong answers),
+   saved in this browser under
    their own key — progress and handwriting keys are untouched.
    Getting a missed question right removes it (mastered).
 
@@ -276,6 +277,12 @@ interface ReviewState {
 interface Progress {
   done: Record<string, boolean>;
   picked: Record<string, number>;
+  /* Yellow «مستعجل» state: explanation watched via the urgent button
+     before solving. Neither correct nor wrong, not Done; a later real
+     pick clears it to green/red. */
+  peeked: Record<string, boolean>;
+  /* Global smart-board collapse preference, all questions, persisted. */
+  boardCollapsed: boolean;
   lessonId: string;
   qIndexByLesson: Record<string, number>;
 }
@@ -298,6 +305,8 @@ function freshProgress(): Progress {
   return {
     done: {},
     picked: {},
+    peeked: {},
+    boardCollapsed: false,
     lessonId: LESSONS[0]?.id ?? "",
     qIndexByLesson: {},
   };
@@ -326,6 +335,14 @@ function loadSaved(): SavedState {
       }
     }
 
+    const peeked: Record<string, boolean> = {};
+    if (data.peeked && typeof data.peeked === "object") {
+      for (const [id, v] of Object.entries(data.peeked as Record<string, unknown>)) {
+        // A real pick (or Done) outranks yellow — never downgrade.
+        if (v === true && picked[id] === undefined && !done[id]) peeked[id] = true;
+      }
+    }
+
     const lessonId =
       typeof data.lessonId === "string" && LESSONS.some((l) => l.id === data.lessonId)
         ? data.lessonId
@@ -346,7 +363,14 @@ function loadSaved(): SavedState {
     }
 
     return {
-      progress: { done, picked, lessonId, qIndexByLesson },
+      progress: {
+        done,
+        picked,
+        peeked,
+        boardCollapsed: data.boardCollapsed === true,
+        lessonId,
+        qIndexByLesson,
+      },
       view: data.view === "question" ? "question" : "home",
       // Saved state means this browser has opened the site before
       // (including progress saved before the tutorial existed), so the
@@ -374,18 +398,82 @@ const FEATURED_POINTS =
 /* The Watch explanation player for one question — embedded pilot data
    or the lazy per-question JSON. Keyed by question id so it resets
    whenever the question changes (lessons, Final Boss, review). */
-function QuestionExplanation({ questionId }: { questionId: string }) {
+function QuestionExplanation({
+  questionId,
+  locked,
+  onUrgent,
+}: {
+  questionId: string;
+  /* Video locked until the question is really solved; the urgent
+     button still opens it and marks the question yellow. */
+  locked?: boolean;
+  onUrgent?: () => void;
+}) {
   const explanation = EXPLANATIONS[questionId];
   if (explanation) {
-    return <ExplanationPlayer key={questionId} explanation={explanation} />;
+    return (
+      <ExplanationPlayer
+        key={questionId}
+        explanation={explanation}
+        locked={locked}
+        onUrgent={onUrgent}
+      />
+    );
   }
   const total = EXPLANATION_TOTALS[questionId];
   if (total) {
     return (
-      <ExplanationPlayer key={questionId} questionId={questionId} totalHint={total} />
+      <ExplanationPlayer
+        key={questionId}
+        questionId={questionId}
+        totalHint={total}
+        locked={locked}
+        onUrgent={onUrgent}
+      />
     );
   }
   return null;
+}
+
+/* Collapsible smart board: the toggle preference is global and
+   persisted by the caller. The board stays mounted while collapsed
+   (hidden), so handwriting and zoom/pan are exactly as left. */
+function CollapsibleBoard({
+  collapsed,
+  onToggle,
+  children,
+}: {
+  collapsed: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <div>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <h2 className="flex items-center gap-2 text-lg font-bold">
+          <Tablet className="h-5 w-5 text-[#b04a9e]" /> Your steps — smart board
+        </h2>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+          className="ml-auto inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-white px-4 text-sm font-bold hover:bg-[#f7eaf5]"
+        >
+          <ChevronDown
+            className={`h-4 w-4 transition-transform ${collapsed ? "" : "rotate-180"}`}
+          />
+          {collapsed ? "Expand board" : "Collapse board"}
+        </button>
+      </div>
+      <div hidden={collapsed}>{children}</div>
+      {collapsed && (
+        <p className="rounded-2xl bg-[#f8f8f8] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
+          Board collapsed — your writing is saved. Expand it any time; this
+          choice is remembered on every question.
+        </p>
+      )}
+    </div>
+  );
 }
 
 /* ---------------- Final Boss — 20-Question Blitz ----------------
@@ -705,6 +793,7 @@ export function App() {
       view={view}
       currentLessonId={lesson.id}
       done={progress.done}
+      peeked={progress.peeked}
       doneCount={doneCount}
       examScores={examScores}
       missedCount={missedIds.length}
@@ -789,6 +878,7 @@ export function App() {
           {view === "home" ? (
             <Home
               done={progress.done}
+              peeked={progress.peeked}
               doneCount={doneCount}
               lastLesson={lesson}
               lastIndex={qIndex}
@@ -817,6 +907,10 @@ export function App() {
               exam={exam}
               examScores={examScores}
               boardEpoch={boardEpoch}
+              boardCollapsed={progress.boardCollapsed}
+              onToggleBoard={() =>
+                setProgress((p) => ({ ...p, boardCollapsed: !p.boardCollapsed }))
+              }
               onAnswer={(i, choice) =>
                 setExam((e) =>
                   e
@@ -866,38 +960,39 @@ export function App() {
               }
               picked={progress.picked[(reviewEntry?.question ?? question).id]}
               isDone={!!progress.done[(reviewEntry?.question ?? question).id]}
+              isPeeked={!!progress.peeked[(reviewEntry?.question ?? question).id]}
               doneMap={progress.done}
               pickedMap={progress.picked}
+              peekedMap={progress.peeked}
               onPick={(choice) => {
                 const q = reviewEntry?.question ?? question;
-                setProgress((p) => ({
-                  ...p,
-                  picked: { ...p.picked, [q.id]: choice },
-                  done:
-                    choice === q.correct_index
-                      ? { ...p.done, [q.id]: true }
-                      : p.done,
-                }));
+                setProgress((p) => {
+                  const peeked = { ...p.peeked };
+                  delete peeked[q.id];
+                  return {
+                    ...p,
+                    picked: { ...p.picked, [q.id]: choice },
+                    done: { ...p.done, [q.id]: choice === q.correct_index },
+                    peeked,
+                  };
+                });
                 if (choice === q.correct_index) markMastered(q.id);
                 else recordMistake(q.id);
               }}
-              onSelfAssess={(result) => {
+              onUrgent={() => {
                 const q = reviewEntry?.question ?? question;
-                if (result === "mistake") recordMistake(q.id);
-                else markMastered(q.id);
-              }}
-              onToggleDone={() => {
-                const q = reviewEntry?.question ?? question;
-                setProgress((p) => ({
-                  ...p,
-                  done: { ...p.done, [q.id]: !p.done[q.id] },
-                }));
-              }}
-              onMarkDone={() => {
-                const q = reviewEntry?.question ?? question;
-                setProgress((p) => ({ ...p, done: { ...p.done, [q.id]: true } }));
+                // Yellow only — never downgrade a real correct/wrong.
+                setProgress((p) =>
+                  p.picked[q.id] !== undefined || p.done[q.id]
+                    ? p
+                    : { ...p, peeked: { ...p.peeked, [q.id]: true } },
+                );
               }}
               boardEpoch={boardEpoch}
+              boardCollapsed={progress.boardCollapsed}
+              onToggleBoard={() =>
+                setProgress((p) => ({ ...p, boardCollapsed: !p.boardCollapsed }))
+              }
               onPrev={() =>
                 review
                   ? setReview({ ...review, index: Math.max(0, review.index - 1) })
@@ -929,6 +1024,7 @@ function Sidebar({
   view,
   currentLessonId,
   done,
+  peeked,
   doneCount,
   examScores,
   missedCount,
@@ -943,6 +1039,7 @@ function Sidebar({
   view: "home" | "question" | "exam" | "missed" | "common";
   currentLessonId: string;
   done: Record<string, boolean>;
+  peeked: Record<string, boolean>;
   doneCount: number;
   examScores: ExamScores | null;
   missedCount: number;
@@ -1151,6 +1248,7 @@ function Sidebar({
         <ul className="mt-1 space-y-1">
           {COURSE_LESSONS.map((l, i) => {
             const doneInLesson = l.questions.filter((q) => done[q.id]).length;
+            const peekedInLesson = l.questions.filter((q) => peeked[q.id]).length;
             const active = l.id === currentLessonId;
             return (
               <li key={l.id}>
@@ -1177,7 +1275,13 @@ function Sidebar({
                       <span
                         className={`mt-0.5 block text-xs ${active ? "text-[#6d6d74]" : "text-white/45"}`}
                       >
-                        {doneInLesson}/{l.questions.length} done · pp. {l.sourcePages}
+                        {doneInLesson}/{l.questions.length} done
+                        {peekedInLesson > 0 && (
+                          <span className="font-bold text-amber-400">
+                            {" "}· {peekedInLesson} مستعجل
+                          </span>
+                        )}{" "}
+                        · pp. {l.sourcePages}
                       </span>
                     </span>
                     {doneInLesson === l.questions.length && (
@@ -1251,6 +1355,7 @@ function Sidebar({
 
 function Home({
   done,
+  peeked,
   doneCount,
   lastLesson,
   lastIndex,
@@ -1263,6 +1368,7 @@ function Home({
   onContinue,
 }: {
   done: Record<string, boolean>;
+  peeked: Record<string, boolean>;
   doneCount: number;
   lastLesson: Lesson;
   lastIndex: number;
@@ -1589,6 +1695,7 @@ function Home({
       <div className="grid gap-3 px-5 pb-5 sm:grid-cols-2 sm:px-6 sm:pb-6">
         {COURSE_LESSONS.map((l, i) => {
           const doneInLesson = l.questions.filter((q) => done[q.id]).length;
+          const peekedInLesson = l.questions.filter((q) => peeked[q.id]).length;
           const lpct = Math.round((doneInLesson / l.questions.length) * 100);
           return (
             <button
@@ -1613,6 +1720,11 @@ function Home({
               <span className="mt-1 block text-sm text-[var(--dim)]">
                 {l.questions.length} questions
                 {doneInLesson > 0 && ` · ${doneInLesson} done`}
+                {peekedInLesson > 0 && (
+                  <span className="font-bold text-amber-600">
+                    {" "}· {peekedInLesson} مستعجل
+                  </span>
+                )}
               </span>
               <span className="mt-3 block h-1.5 overflow-hidden rounded-full bg-[#eeeeF0]">
                 <span
@@ -1690,7 +1802,7 @@ function MissedView({
             </h1>
             <p className="mt-2 max-w-2xl text-base leading-relaxed text-white/70">
               Every question you got wrong waits for you here — wrong choice,
-              "I made a mistake", or a Final Boss miss. Solve it again on the
+              a Final Boss miss. Solve it again on the
               board, watch its video explanation, and once you get it right
               it leaves this list by itself.
             </p>
@@ -2037,17 +2149,18 @@ const TUTORIAL_STEPS: {
       "فوق البورد هتلاقي ألوان وأحجام قلم وممحاة وتراجع ومسح.",
       "البورد أكبر من الشاشة: كبّر بالزوم (+ أو قرصة بصوبعين) واكتب، وبعدين صغّر وحرّك البورد بأداة الإيد أو بصوبعين وكمّل كتابة جنب اللي كتبته — الكتابة مش بتتمدد أبدًا.",
       "مش عايز الزوم يتحرك وانت بتكتب؟ دوس Lock zoom وهيتثبت. وتقدر تغير الخلفية (مربعات أو مسطرة أو سادة)، أو تدوس More space لو عايز بورد أطول.",
+      "مش محتاج البورد؟ دوس Collapse board وهيتقفل ويوفر مساحة، واختيارك بيتحفظ على كل الأسئلة حتى لو قفلت الموقع وفتحته تاني. دوس Expand board يرجع زي ما كان بكتابتك.",
     ],
   },
   {
     icon: Eye,
     iconClass: "bg-[#f7eaf5] text-[#b04a9e]",
-    title: "شوف خطوات الحل",
-    body: "خلصت كتابة؟ تحت البورد على طول هتلاقي زرارين لعرض خطوات الحل.",
+    title: "الخطوات بتظهر بعد ما تختار",
+    body: "حل الأول على البورد، وبعدين اختار من اختيارات الخطوة الأخيرة تحت.",
     points: [
-      "دوس Show solution steps عشان خطوات الحل تظهر لك واحدة واحدة وتقارن كل خطوة بالسطر اللي كتبته على البورد.",
-      "أو دوس Show all steps لو عايز الإجابة كلها والشكل النهائي على طول.",
-      "لو زي بعض دوس My steps match فيتعلم السؤال Done، ولو غلطت دوس I made a mistake وصلّحها.",
+      "أول ما تختار، خطوات الحل بالكامل والشكل النهائي هيظهروا على طول تحت البورد.",
+      "اختيارك هو اللي بيحدد: صح يبقى أخضر، غلط يبقى أحمر ويروح لقائمة غلطاتك تراجعه بعدين.",
+      "الاختيار بيتقفل بعد ما تختار، فحل بجد الأول قبل ما تدوس.",
     ],
   },
   {
@@ -2056,7 +2169,8 @@ const TUTORIAL_STEPS: {
     title: "شرح فيديو لكل سؤال",
     body: `كل سؤال من الـ ${TOTAL_QUESTIONS} سؤال عنده شرح فيديو على وايت بورد، بالعامية المصرية والمصطلحات والأرقام بالإنجليش زي ما بتدرسوها.`,
     points: [
-      "هتلاقي زرار أسود كبير اسمه Watch explanation تحت كل سؤال على طول، دوس عليه والشرح هيشتغل في نفس الصفحة.",
+      "الفيديو مقفول لحد ما تحل: هتلاقي زرار رمادي مكتوب «حل الأول عشان يفتح»، وأول ما تختار إجابتك بيفتح ويبقى Watch explanation.",
+      "مستعجل؟ دوس «مستعجل مفيش وقت عايز الفيديو دلوقتي» والشرح هيشتغل على طول، بس السؤال هيبقى أصفر «مستعجل» — لا صح ولا غلط — ومش هتقدر تختار في نفس الزيارة. ارجعله بعدين وحله بجد عشان يبقى أخضر أو أحمر.",
       "خطوات الحل بتتكتب على البورد خطوة خطوة مع صوت الشرح، والكلام مكتوب تحت البورد وانت بتتفرج.",
       "تقدر توقف وتكمل، تقدم وترجع، تسرّع الصوت، أو تكبّر الشاشة على الآخر.",
       "ونفس الزرار موجود على كل سؤال في امتحان Final Boss الراندوم، وانت بتحل وفي المراجعة بعد ما تسلم.",
@@ -2068,16 +2182,15 @@ const TUTORIAL_STEPS: {
     title: "اختيارات الخطوة الأخيرة",
     body: "تحت البورد في 4 اختيارات، دي أشكال الخطوة الأخيرة في الحل مش الإجابة النهائية.",
     points: [
-      "اختار اللي خطواتك المفروض تخلص بيها، وهتعرف النتيجة على طول.",
-      "واقف في حتة؟ دوس Hint فوق البورد هيديك تلميح يزقك لقدام.",
-      "و Reveal expected final form بيوريك الشكل النهائي لما تحب تتأكد.",
+      "اختار اللي خطواتك المفروض تخلص بيها، وهتعرف النتيجة على طول وخطوات الحل كلها هتظهر.",
+      "واقف في حتة؟ دوس Hint فوق البورد هيديك تلميح يزقك لقدام من غير ما يفتح الحل.",
     ],
   },
   {
     icon: CircleCheck,
     iconClass: "bg-[#f7eaf5] text-[#b04a9e]",
     title: "الـ Done والتقدم والتنقل",
-    body: "الاختيار الصح، أو My steps match، أو زرار Mark as done — أي واحد فيهم بيعلم السؤال Done.",
+    body: "الاختيار الصح بيعلم السؤال Done أخضر، والغلط أحمر، والمستعجل أصفر لحد ما يتحل بجد.",
     points: [
       "شريط تقدمك وعدد اللي خلصته في كل درس بيتحدثوا وانت بتحل.",
       "اتنقل بـ Previous و Next، أو دوس All questions عشان تقفز لأي سؤال في الدرس.",
@@ -2217,10 +2330,13 @@ function TutorialVisual({ step }: { step: number }) {
           </ol>
           <div className="mt-3 flex gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white">
-              <Check className="h-3.5 w-3.5" /> My steps match
+              <Check className="h-3.5 w-3.5" /> Correct
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-800">
-              <CircleX className="h-3.5 w-3.5" /> I made a mistake
+              <CircleX className="h-3.5 w-3.5" /> Wrong
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+              مستعجل
             </span>
           </div>
         </div>
@@ -2496,13 +2612,15 @@ function QuestionView({
   onBack,
   picked,
   isDone,
+  isPeeked,
   doneMap,
   pickedMap,
+  peekedMap,
   onPick,
-  onSelfAssess,
-  onToggleDone,
-  onMarkDone,
+  onUrgent,
   boardEpoch,
+  boardCollapsed,
+  onToggleBoard,
   onPrev,
   onNext,
   onJump,
@@ -2515,42 +2633,43 @@ function QuestionView({
   onBack?: () => void;
   picked: number | undefined;
   isDone: boolean;
+  isPeeked: boolean;
   doneMap: Record<string, boolean>;
   pickedMap: Record<string, number>;
+  peekedMap: Record<string, boolean>;
   onPick: (choice: number) => void;
-  onSelfAssess?: (result: "match" | "mistake") => void;
-  onToggleDone: () => void;
-  onMarkDone: () => void;
+  onUrgent: () => void;
   boardEpoch: number;
+  boardCollapsed: boolean;
+  onToggleBoard: () => void;
   onPrev: () => void;
   onNext: () => void;
   onJump: (index: number) => void;
 }) {
   const [hintOpen, setHintOpen] = useState(false);
-  const [revealed, setRevealed] = useState(false);
   const [indexOpen, setIndexOpen] = useState(false);
-  // Solution steps are revealed directly under the board — one at a
-  // time, or all at once with Show all steps — and the student
-  // self-assesses against their own board working. stepsShown counts
-  // checkpoints revealed; checkpoints.length + 1 means the final form
-  // is shown too.
-  const [stepsShown, setStepsShown] = useState(0);
-  const [selfAssessed, setSelfAssessed] = useState<"match" | "mistake" | null>(null);
+  // Review (Missed/Common) is a fresh attempt every entry: choices
+  // enabled and steps hidden until a new pick, whatever the stored
+  // pick was. In lessons the stored pick is the locked attempt.
+  const [attemptPick, setAttemptPick] = useState<number | undefined>(undefined);
+  // Urgent video watched during THIS visit: choices stay disabled
+  // until the student leaves and comes back to solve it for real.
+  const [urgentThisVisit, setUrgentThisVisit] = useState(false);
 
   const total = navTotal ?? lesson.questions.length;
   const inReview = navTotal !== undefined;
-  const pickedCorrect = picked !== undefined && picked === question.correct_index;
-  const pickedWrong = picked !== undefined && picked !== question.correct_index;
+  const effectivePick = attemptPick ?? (inReview ? undefined : picked);
+  const pickedCorrect =
+    effectivePick !== undefined && effectivePick === question.correct_index;
+  const pickedWrong =
+    effectivePick !== undefined && effectivePick !== question.correct_index;
+  const solved = effectivePick !== undefined || (!inReview && isDone);
+  const choicesLocked = effectivePick !== undefined || urgentThisVisit;
 
-  const selfAssess = (result: "match" | "mistake") => {
-    setSelfAssessed(result);
-    onSelfAssess?.(result);
-    if (result === "match") {
-      onMarkDone();
-    } else if (isDone) {
-      // "I made a mistake" keeps the question open, not Done.
-      onToggleDone();
-    }
+  const pick = (choice: number) => {
+    if (choicesLocked) return;
+    setAttemptPick(choice);
+    onPick(choice);
   };
 
   // Arrow-key navigation.
@@ -2615,7 +2734,29 @@ function QuestionView({
         <div className="mt-3 text-[#131315]">
           <Tex latex={question.prompt_latex} display className="text-lg sm:text-xl" />
         </div>
-        <QuestionExplanation questionId={question.id} />
+        <QuestionExplanation
+          questionId={question.id}
+          locked={!solved}
+          onUrgent={() => {
+            setUrgentThisVisit(true);
+            onUrgent();
+          }}
+        />
+        {isPeeked && !solved && (
+          <p
+            role="status"
+            className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900"
+          >
+            <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              <span dir="rtl" lang="ar" className="font-extrabold">مستعجل</span>
+              {" — "}
+              {urgentThisVisit
+                ? "you watched the explanation first, so choices are locked for this visit. Leave and come back to solve it for real."
+                : "you watched the explanation first. Solve it now and pick — that decides correct or wrong."}
+            </span>
+          </p>
+        )}
         <div className="mt-5 flex flex-wrap gap-2">
           <button
             type="button"
@@ -2626,19 +2767,31 @@ function QuestionView({
             <Lightbulb className="h-4 w-4 text-[#b04a9e]" />
             {hintOpen ? "Hide hint" : "Hint"}
           </button>
-          <button
-            type="button"
-            onClick={onToggleDone}
-            aria-pressed={isDone}
-            className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-sm font-semibold ${
-              isDone
+          <span
+            className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-sm font-bold ${
+              pickedCorrect || (!inReview && isDone)
                 ? "border-emerald-600 bg-emerald-600 text-white"
-                : "border-[var(--border)] bg-white hover:bg-[#f2f2f4]"
+                : pickedWrong
+                  ? "border-red-500 bg-red-500 text-white"
+                  : isPeeked
+                    ? "border-amber-400 bg-amber-100 text-amber-900"
+                    : "border-[var(--border)] bg-[#f8f8f8] text-[var(--dim)]"
             }`}
           >
-            <Check className="h-4 w-4" />
-            {isDone ? "Done" : "Mark as done"}
-          </button>
+            {pickedCorrect || (!inReview && isDone) ? (
+              <>
+                <Check className="h-4 w-4" /> Correct · Done
+              </>
+            ) : pickedWrong ? (
+              <>
+                <CircleX className="h-4 w-4" /> Wrong
+              </>
+            ) : isPeeked ? (
+              <span dir="rtl" lang="ar">مستعجل</span>
+            ) : (
+              "Not solved yet"
+            )}
+          </span>
           {!inReview && (
           <button
             type="button"
@@ -2668,13 +2821,24 @@ function QuestionView({
                   ? "bg-emerald-600 text-white border-emerald-600"
                   : pickedMap[q.id] !== undefined && pickedMap[q.id] !== q.correct_index
                     ? "bg-red-50 text-red-700 border-red-200"
-                    : "bg-white text-[#131315] border-[var(--border)]";
+                    : peekedMap[q.id]
+                      ? "bg-amber-100 text-amber-900 border-amber-400"
+                      : "bg-white text-[#131315] border-[var(--border)]";
                 return (
                   <button
                     key={q.id}
                     type="button"
                     onClick={() => onJump(i)}
-                    aria-label={`Go to question ${i + 1}, ${q.source}${doneMap[q.id] ? ", done" : ""}`}
+                    aria-label={`Go to question ${i + 1}, ${q.source}${
+                      doneMap[q.id]
+                        ? ", correct"
+                        : pickedMap[q.id] !== undefined &&
+                            pickedMap[q.id] !== q.correct_index
+                          ? ", wrong"
+                          : peekedMap[q.id]
+                            ? ", مستعجل"
+                            : ""
+                    }`}
                     aria-current={i === index ? "true" : undefined}
                     className={`h-10 w-10 rounded-xl border text-sm font-bold tabular-nums ${state} ${
                       i === index ? "ring-2 ring-[#131315] ring-offset-1" : ""
@@ -2691,24 +2855,19 @@ function QuestionView({
 
       {/* Working surface */}
       <section className="mt-5 rounded-3xl bg-white p-5 shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:p-7">
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <h2 className="flex items-center gap-2 text-lg font-bold">
-            <Tablet className="h-5 w-5 text-[#b04a9e]" /> Your steps — smart board
-          </h2>
-        </div>
+        <CollapsibleBoard collapsed={boardCollapsed} onToggle={onToggleBoard}>
+          <Board questionId={question.id} epoch={boardEpoch} />
+        </CollapsibleBoard>
 
-        <Board questionId={question.id} epoch={boardEpoch} />
-
-        <SolutionStepsPanel
-          question={question}
-          stepsShown={stepsShown}
-          onShowNext={() =>
-            setStepsShown((n) => Math.min(n + 1, question.checkpoints.length + 1))
-          }
-          onShowAll={() => setStepsShown(question.checkpoints.length + 1)}
-          selfAssessed={selfAssessed}
-          onSelfAssess={selfAssess}
-        />
+        {effectivePick !== undefined ? (
+          <SolutionStepsPanel question={question} />
+        ) : (
+          <p className="mt-5 flex items-start gap-2 rounded-2xl bg-[#f8f8f8] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
+            <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+            The full solution steps appear here right after you pick your
+            last-step choice below.
+          </p>
+        )}
       </section>
 
       {/* Last-step choices */}
@@ -2723,24 +2882,25 @@ function QuestionView({
         </p>
         <div className="mt-4 grid gap-3">
           {question.last_step_choices.map((choice, i) => {
-            const isPicked = picked === i;
+            const isPicked = effectivePick === i;
             const isCorrect = i === question.correct_index;
-            const showCorrect = (pickedCorrect || revealed) && isCorrect;
+            const showCorrect = effectivePick !== undefined && isCorrect;
             const showWrong = isPicked && !isCorrect;
             return (
               <button
                 key={i}
                 type="button"
-                onClick={() => onPick(i)}
+                disabled={choicesLocked}
+                onClick={() => pick(i)}
                 aria-pressed={isPicked}
                 aria-label={`Choice ${LETTERS[i]}`}
-                className={`flex items-start gap-3 rounded-2xl border-2 px-4 py-4 text-left transition-colors ${
+                className={`flex items-start gap-3 rounded-2xl border-2 px-4 py-4 text-left transition-colors disabled:cursor-not-allowed ${
                   showCorrect
                     ? "border-emerald-600 bg-emerald-50"
                     : showWrong
                       ? "border-red-400 bg-red-50"
-                      : isPicked
-                        ? "border-[#131315] bg-[#f8f8f8]"
+                      : urgentThisVisit
+                        ? "border-[var(--border)] bg-[#f2f2f4] opacity-55"
                         : "border-[var(--border)] bg-white hover:border-[#8aaddb] hover:bg-[#fbfcfe]"
                 }`}
               >
@@ -2774,37 +2934,27 @@ function QuestionView({
             Correct last step. That is exactly where the working should land.
           </p>
         )}
-        {pickedWrong && !revealed && (
+        {pickedWrong && (
           <p
             role="status"
             className="mt-4 flex items-start gap-2 rounded-2xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-900"
           >
             <CircleX className="mt-0.5 h-4 w-4 shrink-0" />
-            Not that one — check the sign / power / coefficient in your last line and try
-            again, or open the hint.
+            Not that one — the full solution is under the board above, and
+            this question joined your Missed Questions to retry later.
+          </p>
+        )}
+        {urgentThisVisit && effectivePick === undefined && (
+          <p
+            role="status"
+            className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900"
+          >
+            <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+            Choices are locked for this visit because you watched the
+            explanation first. Come back later and solve it for real.
           </p>
         )}
 
-        <div className="mt-5 flex flex-wrap items-center gap-3">
-          {!revealed ? (
-            <button
-              type="button"
-              onClick={() => setRevealed(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-white px-4 text-sm font-semibold hover:bg-[#f2f2f4]"
-            >
-              <Eye className="h-4 w-4" /> Reveal expected final form
-            </button>
-          ) : (
-            <div className="w-full rounded-2xl bg-[#131315] px-5 py-4 text-white">
-              <p className="text-xs font-bold tracking-wider text-white/55 uppercase">
-                Expected final form
-              </p>
-              <div className="mt-1.5 overflow-x-auto [&_.katex]:text-white">
-                <Tex latex={question.expected_final_latex} display />
-              </div>
-            </div>
-          )}
-        </div>
       </section>
 
       {/* Prev / next */}
@@ -2852,6 +3002,8 @@ function ExamView({
   exam,
   examScores,
   boardEpoch,
+  boardCollapsed,
+  onToggleBoard,
   onAnswer,
   onIndex,
   onFinish,
@@ -2861,6 +3013,8 @@ function ExamView({
   exam: ExamState;
   examScores: ExamScores | null;
   boardEpoch: number;
+  boardCollapsed: boolean;
+  onToggleBoard: () => void;
   onAnswer: (index: number, choice: number) => void;
   onIndex: (index: number) => void;
   onFinish: () => void;
@@ -3149,14 +3303,13 @@ function ExamView({
       {/* Working surface — exam-scoped board, so lesson handwriting is
           never touched. */}
       <section className="mt-5 rounded-3xl bg-white p-5 shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:p-7">
-        <h2 className="mb-4 flex items-center gap-2 text-lg font-bold">
-          <Tablet className="h-5 w-5 text-[#b04a9e]" /> Your steps — smart board
-        </h2>
-        <Board
-          key={`${exam.sessionId}-${question.id}`}
-          questionId={`exam-${exam.sessionId}-${question.id}`}
-          epoch={boardEpoch}
-        />
+        <CollapsibleBoard collapsed={boardCollapsed} onToggle={onToggleBoard}>
+          <Board
+            key={`${exam.sessionId}-${question.id}`}
+            questionId={`exam-${exam.sessionId}-${question.id}`}
+            epoch={boardEpoch}
+          />
+        </CollapsibleBoard>
       </section>
 
       {/* Last-step choices — no feedback until you submit. */}
@@ -3317,7 +3470,7 @@ function ExamView({
   );
 }
 
-/* ---------------- Solution steps (shown directly under the board) ---------------- */
+/* ---------------- Solution steps (revealed in full after picking) ---------------- */
 
 // Checkpoints mix English wording with LaTeX fragments, e.g.
 // "Chain factor 6x^5 from x^6-2" or "\frac{d}{dx}\log_a(u)=...".
@@ -3358,23 +3511,7 @@ function CheckpointText({ text }: { text: string }) {
   return <Tex latex={text} fit />;
 }
 
-function SolutionStepsPanel({
-  question,
-  stepsShown,
-  onShowNext,
-  onShowAll,
-  selfAssessed,
-  onSelfAssess,
-}: {
-  question: Question;
-  stepsShown: number;
-  onShowNext: () => void;
-  onShowAll: () => void;
-  selfAssessed: "match" | "mistake" | null;
-  onSelfAssess: (result: "match" | "mistake") => void;
-}) {
-  const totalSteps = question.checkpoints.length;
-  const finalShown = stepsShown > totalSteps;
+function SolutionStepsPanel({ question }: { question: Question }) {
   return (
     <div
       className="mt-5 rounded-2xl border border-[#c9d9f2] bg-[#e9eff9] px-5 py-4 text-[#131315]"
@@ -3382,112 +3519,28 @@ function SolutionStepsPanel({
     >
       <p className="flex items-center gap-2 text-base font-extrabold">
         <ListChecks className="h-5 w-5 shrink-0 text-[#2f5aa8]" />
-        Solution steps
+        Solution steps — full solution
       </p>
-      <p className="mt-2 text-sm leading-relaxed">
-        Reveal the solution steps one at a time and compare each line with your
-        working on the board above, or show them all at once if you just want
-        the answer.
-      </p>
-
-      {stepsShown > 0 && (
-        <ol className="mt-4 space-y-3">
-          {question.checkpoints.slice(0, Math.min(stepsShown, totalSteps)).map((step, i) => (
-            <li key={i} className="flex items-start gap-3">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white text-sm font-extrabold text-[#2f5aa8]">
-                {i + 1}
-              </span>
-              <span className="min-w-0 flex-1 pt-0.5 text-[15px] leading-relaxed font-medium">
-                <CheckpointText text={step} />
-              </span>
-            </li>
-          ))}
-        </ol>
-      )}
-
-      {finalShown && (
-        <div className="mt-4 rounded-2xl bg-[#131315] px-5 py-4 text-white">
-          <p className="text-xs font-bold tracking-wider text-white/55 uppercase">
-            Expected final form
-          </p>
-          <div className="mt-1.5 overflow-x-auto [&_.katex]:text-white">
-            <Tex latex={question.expected_final_latex} display />
-          </div>
+      <ol className="mt-4 space-y-3">
+        {question.checkpoints.map((step, i) => (
+          <li key={i} className="flex items-start gap-3">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white text-sm font-extrabold text-[#2f5aa8]">
+              {i + 1}
+            </span>
+            <span className="min-w-0 flex-1 pt-0.5 text-[15px] leading-relaxed font-medium">
+              <CheckpointText text={step} />
+            </span>
+          </li>
+        ))}
+      </ol>
+      <div className="mt-4 rounded-2xl bg-[#131315] px-5 py-4 text-white">
+        <p className="text-xs font-bold tracking-wider text-white/55 uppercase">
+          Expected final form
+        </p>
+        <div className="mt-1.5 overflow-x-auto [&_.katex]:text-white">
+          <Tex latex={question.expected_final_latex} display />
         </div>
-      )}
-
-      {!finalShown && (
-        <div className="mt-4 flex flex-wrap gap-2.5">
-          <button
-            type="button"
-            onClick={onShowNext}
-            className="inline-flex min-h-12 flex-1 basis-0 items-center justify-center gap-1.5 rounded-2xl bg-[#131315] px-3 py-3 text-center text-sm leading-snug font-bold text-white sm:flex-none sm:gap-2 sm:px-6 sm:text-base"
-          >
-            <Eye className="h-5 w-5 shrink-0" />
-            {stepsShown === 0
-              ? "Show solution steps"
-              : stepsShown < totalSteps
-                ? `Show next step (${stepsShown} of ${totalSteps} shown)`
-                : "Show final form"}
-          </button>
-          {stepsShown < totalSteps && (
-            <button
-              type="button"
-              onClick={onShowAll}
-              className="inline-flex min-h-12 flex-1 basis-0 items-center justify-center gap-1.5 rounded-2xl border-2 border-[#131315] bg-white px-3 py-3 text-center text-sm leading-snug font-bold text-[#131315] hover:bg-[#f7eaf5] sm:flex-none sm:gap-2 sm:px-6 sm:text-base"
-            >
-              <ListChecks className="h-5 w-5 shrink-0" />
-              Show all steps
-            </button>
-          )}
-        </div>
-      )}
-
-      {finalShown && (
-        <div className="mt-5">
-          <p className="text-sm font-bold">How did your working compare?</p>
-          <div className="mt-2.5 flex flex-col gap-2.5 sm:flex-row">
-            <button
-              type="button"
-              onClick={() => onSelfAssess("match")}
-              aria-pressed={selfAssessed === "match"}
-              className={`inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl border-2 px-5 text-sm font-bold sm:flex-none ${
-                selfAssessed === "match"
-                  ? "border-emerald-600 bg-emerald-600 text-white"
-                  : "border-emerald-600 bg-white text-emerald-800 hover:bg-emerald-50"
-              }`}
-            >
-              <Check className="h-5 w-5" /> My steps match
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelfAssess("mistake")}
-              aria-pressed={selfAssessed === "mistake"}
-              className={`inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-2xl border-2 px-5 text-sm font-bold sm:flex-none ${
-                selfAssessed === "mistake"
-                  ? "border-red-500 bg-red-500 text-white"
-                  : "border-red-300 bg-white text-red-800 hover:bg-red-50"
-              }`}
-            >
-              <CircleX className="h-5 w-5" /> I made a mistake
-            </button>
-          </div>
-          {selfAssessed === "match" && (
-            <p className="mt-3 flex items-start gap-2 text-sm font-semibold text-emerald-900">
-              <CircleCheck className="mt-0.5 h-4 w-4 shrink-0" />
-              Marked as Done. Nice work — move on to the next question.
-            </p>
-          )}
-          {selfAssessed === "mistake" && (
-            <p className="mt-3 flex items-start gap-2 text-sm font-semibold text-red-900">
-              <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-              Kept open. Fix the step where yours first differs from the solution, then try
-              the last-step choices below.
-            </p>
-          )}
-        </div>
-      )}
+      </div>
     </div>
   );
 }
-
