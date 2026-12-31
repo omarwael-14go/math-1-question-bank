@@ -1092,9 +1092,9 @@ function Sidebar({
   const [confirmReset, setConfirmReset] = useState(false);
   // Course lessons live in a collapsible folder; it opens by itself
   // when you are inside a course lesson, and can be closed any time.
-  const [folderOpen, setFolderOpen] = useState(
-    view === "question" && currentLessonId !== "final-exam",
-  );
+  // Open by default: with the folder closed at the bottom of the
+  // sidebar, students could not find the course lessons at all.
+  const [folderOpen, setFolderOpen] = useState(true);
   useEffect(() => {
     if (view === "question" && currentLessonId !== "final-exam") {
       setFolderOpen(true);
@@ -1110,6 +1110,7 @@ function Sidebar({
   );
   return (
     <div className="flex h-full flex-col bg-[#131315] text-white">
+      <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="px-5 pt-safe">
         <button
           type="button"
@@ -1216,6 +1217,81 @@ function Sidebar({
             </span>
           </button>
         )}
+      </div>
+
+      <nav aria-label="Lessons" className="mt-4 px-3 pb-3">
+        <button
+          type="button"
+          onClick={() => setFolderOpen((v) => !v)}
+          aria-expanded={folderOpen}
+          aria-label="Course lessons folder"
+          className="flex w-full items-center gap-2.5 rounded-2xl border border-white/15 bg-white/[0.06] px-3.5 py-3 text-left hover:bg-white/[0.1]"
+        >
+          <Folder className="h-5 w-5 shrink-0 text-[#8aaddb]" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-extrabold">Course lessons</span>
+            <span className="block text-xs text-white/45">
+              {COURSE_LESSONS.length} lessons · {courseDone}/{COURSE_QUESTIONS} done
+            </span>
+          </span>
+          <ChevronDown
+            className={`h-5 w-5 shrink-0 text-white/50 transition-transform ${
+              folderOpen ? "rotate-180" : ""
+            }`}
+          />
+        </button>
+        {folderOpen && (
+        <ul className="mt-1 space-y-1">
+          {COURSE_LESSONS.map((l, i) => {
+            const doneInLesson = l.questions.filter((q) => done[q.id]).length;
+            const peekedInLesson = l.questions.filter((q) => peeked[q.id]).length;
+            const active = l.id === currentLessonId;
+            return (
+              <li key={l.id}>
+                <button
+                  type="button"
+                  onClick={() => onOpenLesson(l.id)}
+                  aria-current={active ? "true" : undefined}
+                  className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors ${
+                    active ? "bg-white text-[#131315]" : "text-white/85 hover:bg-white/[0.07]"
+                  }`}
+                >
+                  <span className="flex w-full items-baseline gap-2.5">
+                    <span
+                      className={`text-xs font-bold tabular-nums ${
+                        active ? "text-[#2f5aa8]" : "text-[#8aaddb]"
+                      }`}
+                    >
+                      {String(i + 1).padStart(2, "0")}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm leading-snug font-semibold whitespace-normal">
+                        {l.title}
+                      </span>
+                      <span
+                        className={`mt-0.5 block text-xs ${active ? "text-[#6d6d74]" : "text-white/45"}`}
+                      >
+                        {doneInLesson}/{l.questions.length} done
+                        {peekedInLesson > 0 && (
+                          <span className="font-bold text-amber-400">
+                            {" "}· {peekedInLesson} مستعجل
+                          </span>
+                        )}{" "}
+                        · pp. {l.sourcePages}
+                      </span>
+                    </span>
+                    {doneInLesson === l.questions.length && (
+                      <CircleCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+                    )}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        )}
+      </nav>
+      <div className="px-5 pb-4">
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button
             type="button"
@@ -1283,81 +1359,9 @@ function Sidebar({
           </span>
         </button>
       </div>
+      </div>
 
-      <nav aria-label="Lessons" className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
-        <button
-          type="button"
-          onClick={() => setFolderOpen((v) => !v)}
-          aria-expanded={folderOpen}
-          aria-label="Course lessons folder"
-          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2.5 text-left hover:bg-white/[0.07]"
-        >
-          <Folder className="h-5 w-5 shrink-0 text-[#8aaddb]" />
-          <span className="min-w-0 flex-1">
-            <span className="block text-sm font-extrabold">Course lessons</span>
-            <span className="block text-xs text-white/45">
-              {COURSE_LESSONS.length} lessons · {courseDone}/{COURSE_QUESTIONS} done
-            </span>
-          </span>
-          <ChevronDown
-            className={`h-5 w-5 shrink-0 text-white/50 transition-transform ${
-              folderOpen ? "rotate-180" : ""
-            }`}
-          />
-        </button>
-        {folderOpen && (
-        <ul className="mt-1 space-y-1">
-          {COURSE_LESSONS.map((l, i) => {
-            const doneInLesson = l.questions.filter((q) => done[q.id]).length;
-            const peekedInLesson = l.questions.filter((q) => peeked[q.id]).length;
-            const active = l.id === currentLessonId;
-            return (
-              <li key={l.id}>
-                <button
-                  type="button"
-                  onClick={() => onOpenLesson(l.id)}
-                  aria-current={active ? "true" : undefined}
-                  className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    active ? "bg-white text-[#131315]" : "text-white/85 hover:bg-white/[0.07]"
-                  }`}
-                >
-                  <span className="flex w-full items-baseline gap-2.5">
-                    <span
-                      className={`text-xs font-bold tabular-nums ${
-                        active ? "text-[#2f5aa8]" : "text-[#8aaddb]"
-                      }`}
-                    >
-                      {String(i + 1).padStart(2, "0")}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-sm leading-snug font-semibold whitespace-normal">
-                        {l.title}
-                      </span>
-                      <span
-                        className={`mt-0.5 block text-xs ${active ? "text-[#6d6d74]" : "text-white/45"}`}
-                      >
-                        {doneInLesson}/{l.questions.length} done
-                        {peekedInLesson > 0 && (
-                          <span className="font-bold text-amber-400">
-                            {" "}· {peekedInLesson} مستعجل
-                          </span>
-                        )}{" "}
-                        · pp. {l.sourcePages}
-                      </span>
-                    </span>
-                    {doneInLesson === l.questions.length && (
-                      <CircleCheck className="h-4 w-4 shrink-0 text-emerald-500" />
-                    )}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-        )}
-      </nav>
-
-      <div className="border-t border-white/10 px-5 py-4 pb-safe">
+      <div className="shrink-0 border-t border-white/10 px-5 py-4 pb-safe">
         <button
           type="button"
           onClick={onHowToUse}
