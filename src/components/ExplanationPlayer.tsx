@@ -33,8 +33,9 @@ export function ExplanationPlayer({
   /** Lazy mode: fetch explanations/<questionId>.json on first open. */
   questionId?: string;
   totalHint?: number;
-  /** Locked until solved: greyed «حل الأول عشان يفتح» button plus an
-   * urgent button that opens now and marks the question yellow. */
+  /** Locked until solved: greyed «الفيديو: حل الأول عشان يفتح»
+   * button plus an urgent button that opens now and marks the
+   * question yellow (choices stay enabled either way). */
   locked?: boolean;
   onUrgent?: () => void;
 }) {
@@ -261,6 +262,7 @@ export function ExplanationPlayer({
       />
       {!open ? (
         locked ? (
+          <div>
           <div className="grid gap-2.5 sm:grid-cols-2">
             <button
               type="button"
@@ -269,7 +271,10 @@ export function ExplanationPlayer({
               className="flex min-h-14 cursor-not-allowed items-center justify-center gap-2.5 rounded-2xl bg-[#e8e8ea] px-5 py-3 text-center text-base font-extrabold text-[#8a8a91]"
             >
               <Lock className="h-5 w-5 shrink-0" />
-              <span dir="rtl" lang="ar">حل الأول عشان يفتح</span>
+              <span dir="rtl" lang="ar">الفيديو: حل الأول عشان يفتح</span>
+              <span className="shrink-0 rounded-full bg-white/60 px-2.5 py-1 text-xs font-bold tabular-nums">
+                {fmt(total)}
+              </span>
             </button>
             <button
               type="button"
@@ -299,6 +304,14 @@ export function ExplanationPlayer({
                     : "مستعجل مفيش وقت عايز الفيديو دلوقتي"}
               </span>
             </button>
+          </div>
+          <p
+            dir="rtl"
+            lang="ar"
+            className="mt-2.5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-left text-sm font-semibold text-amber-900"
+          >
+            نصيحة: الأفضل تسيبه وترجعله بعدين عشان تحله بنفسك
+          </p>
           </div>
         ) : (
         <button

@@ -267,7 +267,7 @@ async function fetchCommonCounts(): Promise<Record<string, number>> {
   return counts;
 }
 
-type ReviewKind = "missed" | "common";
+type ReviewKind = "missed" | "common" | "cheated";
 interface ReviewState {
   kind: ReviewKind;
   ids: string[];
@@ -592,7 +592,7 @@ function formatElapsed(totalSeconds: number): string {
 export function App() {
   const [saved] = useState<SavedState>(loadSaved);
   const [progress, setProgress] = useState<Progress>(saved.progress);
-  const [view, setView] = useState<"home" | "question" | "exam" | "missed" | "common">(saved.view);
+  const [view, setView] = useState<"home" | "question" | "exam" | "missed" | "common" | "cheated">(saved.view);
   const [missedIds, setMissedIds] = useState<string[]>(() => loadIdList(MISSED_STORAGE_KEY));
   const [review, setReview] = useState<ReviewState | null>(null);
   // The random exam is separate from lesson progress: answers here
@@ -681,6 +681,26 @@ export function App() {
   const doneCount = useMemo(
     () => LESSONS.reduce((n, l) => n + l.questions.filter((q) => progress.done[q.id]).length, 0),
     [progress.done],
+  );
+
+  // «أسئلة غشتها 😂»: currently-yellow (peeked, still unsolved)
+  // questions, in lesson order. Derived from the existing peeked
+  // status — no new storage; a real pick clears peeked, so the
+  // question leaves the section by itself, and Reset (fresh
+  // progress) empties it too.
+  const peekedIds = useMemo(
+    () =>
+      LESSONS.flatMap((l) =>
+        l.questions
+          .filter(
+            (q) =>
+              progress.peeked[q.id] &&
+              progress.picked[q.id] === undefined &&
+              !progress.done[q.id],
+          )
+          .map((q) => q.id),
+      ),
+    [progress.peeked, progress.picked, progress.done],
   );
 
   const openLesson = useCallback((lessonId: string, index?: number) => {
@@ -797,9 +817,11 @@ export function App() {
       doneCount={doneCount}
       examScores={examScores}
       missedCount={missedIds.length}
+      cheatedCount={peekedIds.length}
       onStartExam={startExam}
       onOpenMissed={() => openSection("missed")}
       onOpenCommon={() => openSection("common")}
+      onOpenCheated={() => openSection("cheated")}
       onOpenLesson={(id) => openLesson(id)}
       onHome={() => {
         setReview(null);
@@ -855,6 +877,8 @@ export function App() {
                 ? "Missed Questions"
                 : view === "common"
                   ? "Common Mistakes · غلطات الناس"
+                  : view === "cheated"
+                    ? "أسئلة غشتها 😂"
                   : view === "question"
                     ? (reviewEntry?.lesson.title ?? lesson.title)
                     : view === "exam"
@@ -884,9 +908,11 @@ export function App() {
               lastIndex={qIndex}
               examScores={examScores}
               missedCount={missedIds.length}
+              cheatedCount={peekedIds.length}
               onStartExam={startExam}
               onOpenMissed={() => openSection("missed")}
               onOpenCommon={() => openSection("common")}
+              onOpenCheated={() => openSection("cheated")}
               onOpenLesson={openLesson}
               onContinue={() => openLesson(lesson.id)}
             />
@@ -895,6 +921,12 @@ export function App() {
               missedIds={missedIds}
               onOpen={(ids, i) => openReview("missed", ids, i)}
               onClearAll={() => setMissedIds([])}
+              onHome={() => setView("home")}
+            />
+          ) : view === "cheated" ? (
+            <CheatedView
+              peekedIds={peekedIds}
+              onOpen={(ids, i) => openReview("cheated", ids, i)}
               onHome={() => setView("home")}
             />
           ) : view === "common" ? (
@@ -946,7 +978,9 @@ export function App() {
                 review
                   ? review.kind === "missed"
                     ? "Missed Questions"
-                    : "Common Mistakes · غلطات الناس"
+                    : review.kind === "cheated"
+                      ? "أسئلة غشتها 😂"
+                      : "Common Mistakes · غلطات الناس"
                   : undefined
               }
               onBack={
@@ -1028,24 +1062,28 @@ function Sidebar({
   doneCount,
   examScores,
   missedCount,
+  cheatedCount,
   onStartExam,
   onOpenMissed,
   onOpenCommon,
+  onOpenCheated,
   onOpenLesson,
   onHome,
   onResetProgress,
   onHowToUse,
 }: {
-  view: "home" | "question" | "exam" | "missed" | "common";
+  view: "home" | "question" | "exam" | "missed" | "common" | "cheated";
   currentLessonId: string;
   done: Record<string, boolean>;
   peeked: Record<string, boolean>;
   doneCount: number;
   examScores: ExamScores | null;
   missedCount: number;
+  cheatedCount: number;
   onStartExam: () => void;
   onOpenMissed: () => void;
   onOpenCommon: () => void;
+  onOpenCheated: () => void;
   onOpenLesson: (id: string) => void;
   onHome: () => void;
   onResetProgress: () => void;
@@ -1221,6 +1259,29 @@ function Sidebar({
             </span>
           </button>
         </div>
+        <button
+          type="button"
+          onClick={onOpenCheated}
+          aria-current={view === "cheated" ? "true" : undefined}
+          className={`mt-2 w-full rounded-2xl border p-3 text-left transition-colors ${
+            view === "cheated"
+              ? "border-white bg-white text-[#131315]"
+              : "border-amber-400/40 bg-amber-400/10 text-white hover:bg-amber-400/20"
+          }`}
+        >
+          <span className="flex items-center gap-1.5 text-sm leading-tight font-extrabold">
+            <Eye className="h-4 w-4 shrink-0 text-amber-400" />
+            <span dir="rtl" lang="ar">أسئلة غشتها 😂</span>
+            {cheatedCount > 0 && (
+              <span className="ml-auto rounded-full bg-amber-400 px-2 py-0.5 text-xs font-extrabold text-[#131315] tabular-nums">
+                {cheatedCount}
+              </span>
+            )}
+          </span>
+          <span className={`mt-1 block text-xs font-semibold ${view === "cheated" ? "text-[#6d6d74]" : "text-white/55"}`}>
+            Peeked the video, not solved yet
+          </span>
+        </button>
       </div>
 
       <nav aria-label="Lessons" className="mt-4 flex-1 overflow-y-auto px-3 pb-3">
@@ -1309,7 +1370,7 @@ function Sidebar({
           <div>
             <p className="mb-2 text-center text-xs leading-relaxed text-white/60">
               Reset everything? This clears all your progress, your
-              Missed Questions list, your saved handwriting for every
+              Missed Questions and أسئلة غشتها 😂 lists, your saved handwriting for every
               question, and your Final Boss
               best score, and restarts the intro — Tablet recommended +
               tutorial — on your next reload, like a first visit.
@@ -1361,9 +1422,11 @@ function Home({
   lastIndex,
   examScores,
   missedCount,
+  cheatedCount,
   onStartExam,
   onOpenMissed,
   onOpenCommon,
+  onOpenCheated,
   onOpenLesson,
   onContinue,
 }: {
@@ -1374,9 +1437,11 @@ function Home({
   lastIndex: number;
   examScores: ExamScores | null;
   missedCount: number;
+  cheatedCount: number;
   onStartExam: () => void;
   onOpenMissed: () => void;
   onOpenCommon: () => void;
+  onOpenCheated: () => void;
   onOpenLesson: (id: string, index?: number) => void;
   onContinue: () => void;
 }) {
@@ -1561,8 +1626,8 @@ function Home({
         </section>
       )}
 
-      {/* Missed Questions + Common Mistakes */}
-      <div className="mt-7 grid gap-4 sm:grid-cols-2">
+      {/* Missed Questions + Common Mistakes + أسئلة غشتها 😂 */}
+      <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <button
           type="button"
           onClick={onOpenMissed}
@@ -1609,6 +1674,33 @@ function Home({
               <span className="mt-0.5 block text-sm text-[var(--dim)]">
                 The questions students get wrong most — only ones missed by
                 more than one person, updated every time you open it.
+              </span>
+            </span>
+            <ArrowRight className="h-5 w-5 shrink-0 text-[var(--dim)]" />
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={onOpenCheated}
+          className="relative overflow-hidden rounded-3xl bg-white p-5 text-left shadow-[0_10px_36px_rgba(19,19,21,0.06)] transition-shadow hover:shadow-[0_14px_40px_rgba(19,19,21,0.1)] sm:p-6"
+        >
+          <span className="flex items-center gap-3">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-amber-50 text-amber-500">
+              <Eye className="h-6 w-6" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex flex-wrap items-center gap-2 text-xl font-extrabold">
+                <span dir="rtl" lang="ar">أسئلة غشتها 😂</span>
+                {cheatedCount > 0 && (
+                  <span className="rounded-full bg-amber-400 px-2.5 py-0.5 text-xs font-extrabold text-[#131315] tabular-nums">
+                    {cheatedCount}
+                  </span>
+                )}
+              </span>
+              <span dir="rtl" lang="ar" className="mt-0.5 block text-left text-sm text-[var(--dim)]">
+                {cheatedCount > 0
+                  ? "الأسئلة المستعجلة اللي شفت شرحها قبل ما تحلها — ارجع حلها بنفسك عشان تتشال من هنا."
+                  : "لسه مفيش حاجة هنا — أي سؤال تدوسله مستعجل وتشوف شرحه قبل ما تحله هيستناك هنا لحد ما تحله بجد."}
               </span>
             </span>
             <ArrowRight className="h-5 w-5 shrink-0 text-[var(--dim)]" />
@@ -1904,6 +1996,129 @@ function MissedView({
   );
 }
 
+
+/* ---------------- أسئلة غشتها 😂 ----------------
+   Currently-yellow questions: explanation peeked via the urgent
+   button, still unsolved. Derived from progress.peeked (no new
+   storage). Opening one is the normal solve view — board, choices
+   enabled, steps hidden until a pick, video gated + urgent — via
+   the shared review plumbing; the pick clears peeked, so the
+   question leaves this list (wrong picks also join Missed). */
+
+function CheatedView({
+  peekedIds,
+  onOpen,
+  onHome,
+}: {
+  peekedIds: string[];
+  onOpen: (ids: string[], index: number) => void;
+  onHome: () => void;
+}) {
+  // Group by lesson, lessons in course order; flat ids in the same
+  // order so review prev/next walks the list as shown.
+  const groups = LESSONS.map((lesson) => ({
+    lesson,
+    entries: lesson.questions
+      .map((question, index) => ({ question, index }))
+      .filter(({ question }) => peekedIds.includes(question.id)),
+  })).filter((g) => g.entries.length > 0);
+  const flatIds = groups.flatMap((g) => g.entries.map((e) => e.question.id));
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onHome}
+        className="mb-3 inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border)] bg-white px-4 text-sm font-bold hover:bg-[#f2f2f4]"
+      >
+        <ArrowLeft className="h-4 w-4" /> All lessons
+      </button>
+      <section className="relative overflow-hidden rounded-3xl bg-[#131315] px-5 py-7 text-white shadow-[0_16px_44px_rgba(19,19,21,0.22)] sm:px-8">
+        <span
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-1.5 bg-[linear-gradient(90deg,#e3b9df,#8aaddb)]"
+        />
+        <div className="flex flex-wrap items-start gap-4">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-amber-400/15 text-amber-400">
+            <Eye className="h-8 w-8" />
+          </span>
+          <div className="min-w-0 flex-1 basis-64">
+            <h1 className="flex flex-wrap items-center gap-2.5 text-3xl font-extrabold tracking-tight">
+              <span dir="rtl" lang="ar">أسئلة غشتها 😂</span>
+              {peekedIds.length > 0 && (
+                <span className="rounded-full bg-amber-400 px-3 py-1 text-sm font-extrabold text-[#131315] tabular-nums">
+                  {peekedIds.length}
+                </span>
+              )}
+            </h1>
+            <p dir="rtl" lang="ar" className="mt-2 max-w-2xl text-left text-base leading-relaxed text-white/70">
+              دي الأسئلة اللي دوستلها مستعجل وشفت شرحها قبل ما تحلها، ولسه متعلمة أصفر «مستعجل». ارجع حل كل واحد بنفسك على البورد، وأول ما تختار هيتشال من هنا: صح يبقى أخضر، وغلط يبقى أحمر وهيروح كمان لقائمة غلطاتك.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {peekedIds.length === 0 ? (
+        <section className="mt-7 rounded-3xl bg-white px-5 py-10 text-center shadow-[0_10px_36px_rgba(19,19,21,0.06)] sm:px-8">
+          <CircleCheck className="mx-auto h-12 w-12 text-emerald-500" />
+          <h2 dir="rtl" lang="ar" className="mt-3 text-2xl font-extrabold">مفيش غش هنا 😂</h2>
+          <p className="mx-auto mt-2 max-w-md text-base text-[var(--dim)]">
+            <span dir="rtl" lang="ar">لسه ما غشتش ولا سؤال — كمّل حل بنفسك يا بطل، وأي سؤال تدوسله مستعجل وتشوف شرحه قبل ما تحله هييجي يستناك هنا.</span>
+          </p>
+          <button
+            type="button"
+            onClick={onHome}
+            className="mt-5 inline-flex h-12 items-center gap-2 rounded-2xl bg-[#131315] px-6 text-base font-extrabold text-white hover:opacity-90"
+          >
+            Back to the lessons <ArrowRight className="h-5 w-5" />
+          </button>
+        </section>
+      ) : (
+        groups.map(({ lesson, entries }) => (
+          <section key={lesson.id} className="mt-7">
+            <h2 dir="auto" className="flex flex-wrap items-center gap-2 text-lg font-extrabold">
+              {lesson.title}
+              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-extrabold text-amber-800 tabular-nums">
+                {entries.length}
+              </span>
+            </h2>
+            <div className="mt-3 grid gap-3">
+              {entries.map(({ question, index }) => (
+                <button
+                  key={question.id}
+                  type="button"
+                  onClick={() => onOpen(flatIds, flatIds.indexOf(question.id))}
+                  className="flex w-full min-w-0 items-center gap-3 rounded-3xl bg-white p-4 text-left shadow-[0_8px_30px_rgba(19,19,21,0.05)] transition-shadow hover:shadow-[0_12px_36px_rgba(19,19,21,0.1)] sm:p-5"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-sm font-extrabold text-amber-800 tabular-nums">
+                    {index + 1}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-base font-bold">
+                      {question.instruction}
+                    </span>
+                    <span className="mt-0.5 block text-sm text-[var(--dim)]">
+                      {question.source}
+                      {question.page > 0 ? ` · PDF p. ${question.page}` : ""}
+                      {question.points !== undefined ? ` · ${question.points} points` : ""}
+                      {" · "}
+                      <span dir="rtl" lang="ar" className="font-bold text-amber-700">مستعجل</span>
+                    </span>
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1.5 text-xs font-extrabold text-amber-900">
+                    <PenLine className="h-3.5 w-3.5" />
+                    <span dir="rtl" lang="ar">حلّه بنفسك</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))
+      )}
+    </div>
+  );
+}
+
 /* ---------------- Common Mistakes (غلطات الناس) ---------------- */
 
 function CommonView({
@@ -2169,8 +2384,9 @@ const TUTORIAL_STEPS: {
     title: "شرح فيديو لكل سؤال",
     body: `كل سؤال من الـ ${TOTAL_QUESTIONS} سؤال عنده شرح فيديو على وايت بورد، بالعامية المصرية والمصطلحات والأرقام بالإنجليش زي ما بتدرسوها.`,
     points: [
-      "الفيديو مقفول لحد ما تحل: هتلاقي زرار رمادي مكتوب «حل الأول عشان يفتح»، وأول ما تختار إجابتك بيفتح ويبقى Watch explanation.",
-      "مستعجل؟ دوس «مستعجل مفيش وقت عايز الفيديو دلوقتي» والشرح هيشتغل على طول، بس السؤال هيبقى أصفر «مستعجل» — لا صح ولا غلط — ومش هتقدر تختار في نفس الزيارة. ارجعله بعدين وحله بجد عشان يبقى أخضر أو أحمر.",
+      "الفيديو مقفول لحد ما تحل: هتلاقي زرار رمادي مكتوب «الفيديو: حل الأول عشان يفتح»، وأول ما تختار إجابتك بيفتح ويبقى Watch explanation.",
+      "مستعجل؟ دوس «مستعجل مفيش وقت عايز الفيديو دلوقتي» والشرح هيشتغل على طول، والسؤال هيبقى أصفر «مستعجل» — لا صح ولا غلط. الاختيارات هتفضل مفتوحة وتقدر تختار في نفس الزيارة عادي، بس نصيحة: الأفضل تسيبه وترجعله بعدين عشان تحله بنفسك.",
+      "وأي سؤال مستعجل لسه ما اتحلش هتلاقيه مستنيك في قسم «أسئلة غشتها 😂» في الصفحة الرئيسية والقائمة الجانبية، متقسم حسب الدرس وعدده باين على طول. افتحه وحله بنفسك، وأول ما تختار هيتشال من القسم: صح يبقى أخضر، وغلط يبقى أحمر وهيروح لغلطاتك كمان.",
       "خطوات الحل بتتكتب على البورد خطوة خطوة مع صوت الشرح، والكلام مكتوب تحت البورد وانت بتتفرج.",
       "تقدر توقف وتكمل، تقدم وترجع، تسرّع الصوت، أو تكبّر الشاشة على الآخر.",
       "ونفس الزرار موجود على كل سؤال في امتحان Final Boss الراندوم، وانت بتحل وفي المراجعة بعد ما تسلم.",
@@ -2648,13 +2864,13 @@ function QuestionView({
 }) {
   const [hintOpen, setHintOpen] = useState(false);
   const [indexOpen, setIndexOpen] = useState(false);
-  // Review (Missed/Common) is a fresh attempt every entry: choices
+  // Review (Missed/Common/أسئلة غشتها 😂) is a fresh attempt every entry: choices
   // enabled and steps hidden until a new pick, whatever the stored
   // pick was. In lessons the stored pick is the locked attempt.
   const [attemptPick, setAttemptPick] = useState<number | undefined>(undefined);
-  // Urgent video watched during THIS visit: choices stay disabled
-  // until the student leaves and comes back to solve it for real.
-  const [urgentThisVisit, setUrgentThisVisit] = useState(false);
+  // Urgent no longer locks anything: after peeking at the video the
+  // choices stay enabled in the same visit; the question just stays
+  // yellow «مستعجل» until a real pick decides it.
 
   const total = navTotal ?? lesson.questions.length;
   const inReview = navTotal !== undefined;
@@ -2664,7 +2880,7 @@ function QuestionView({
   const pickedWrong =
     effectivePick !== undefined && effectivePick !== question.correct_index;
   const solved = effectivePick !== undefined || (!inReview && isDone);
-  const choicesLocked = effectivePick !== undefined || urgentThisVisit;
+  const choicesLocked = effectivePick !== undefined;
 
   const pick = (choice: number) => {
     if (choicesLocked) return;
@@ -2737,10 +2953,7 @@ function QuestionView({
         <QuestionExplanation
           questionId={question.id}
           locked={!solved}
-          onUrgent={() => {
-            setUrgentThisVisit(true);
-            onUrgent();
-          }}
+          onUrgent={onUrgent}
         />
         {isPeeked && !solved && (
           <p
@@ -2748,12 +2961,9 @@ function QuestionView({
             className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900"
           >
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              <span dir="rtl" lang="ar" className="font-extrabold">مستعجل</span>
-              {" — "}
-              {urgentThisVisit
-                ? "you watched the explanation first, so choices are locked for this visit. Leave and come back to solve it for real."
-                : "you watched the explanation first. Solve it now and pick — that decides correct or wrong."}
+            <span dir="rtl" lang="ar" className="text-left">
+              <span className="font-extrabold">مستعجل</span>
+              {" — السؤال ده متعلم أصفر «مستعجل» عشان شفت الشرح قبل ما تحله. تقدر تحله وتختار دلوقتي عادي والاختيارات مفتوحة، بس نصيحة: الأفضل تسيبه وترجعله بعدين عشان تحله بنفسك. هتلاقيه مستنيك في قسم «أسئلة غشتها 😂» لحد ما تحله بجد ويبقى أخضر أو أحمر."}
             </span>
           </p>
         )}
@@ -2899,9 +3109,7 @@ function QuestionView({
                     ? "border-emerald-600 bg-emerald-50"
                     : showWrong
                       ? "border-red-400 bg-red-50"
-                      : urgentThisVisit
-                        ? "border-[var(--border)] bg-[#f2f2f4] opacity-55"
-                        : "border-[var(--border)] bg-white hover:border-[#8aaddb] hover:bg-[#fbfcfe]"
+                      : "border-[var(--border)] bg-white hover:border-[#8aaddb] hover:bg-[#fbfcfe]"
                 }`}
               >
                 <span
@@ -2942,16 +3150,6 @@ function QuestionView({
             <CircleX className="mt-0.5 h-4 w-4 shrink-0" />
             Not that one — the full solution is under the board above, and
             this question joined your Missed Questions to retry later.
-          </p>
-        )}
-        {urgentThisVisit && effectivePick === undefined && (
-          <p
-            role="status"
-            className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900"
-          >
-            <Lock className="mt-0.5 h-4 w-4 shrink-0" />
-            Choices are locked for this visit because you watched the
-            explanation first. Come back later and solve it for real.
           </p>
         )}
 
