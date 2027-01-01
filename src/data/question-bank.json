@@ -121,9 +121,9 @@
      "checkpoints": [
       "z_x = 1/(1+(y/x)²) · (−y/x²) = −y/(x²+y²)",
       "z_y = 1/(1+(y/x)²) · (1/x) = x/(x²+y²)",
-      "z_xx = derivative of −y(x²+y²)⁻¹ w.r.t. x = 2xy/(x²+y²)²",
-      "z_yy = derivative of x(x²+y²)⁻¹ w.r.t. y = −2xy/(x²+y²)²",
-      "Add: z_xx+z_yy = 0 ∎"
+      "z_{xx} = derivative of −y(x²+y²)⁻¹ w.r.t. x = 2xy/(x²+y²)²",
+      "z_{yy} = derivative of x(x²+y²)⁻¹ w.r.t. y = −2xy/(x²+y²)²",
+      "Add: z_{xx}+z_{yy} = 0 ∎"
      ],
      "hint": "Multiply top and bottom by x² to clean the first derivatives before differentiating again."
     },
@@ -2752,7 +2752,7 @@
      "id": "exp-001",
      "source": "Example 1",
      "page": 31,
-     "instruction": "Find \\frac{dy}{dx}",
+     "instruction": "Find dy/dx.",
      "prompt_latex": "y=e^{\\sin x^3}+e^{x^2}",
      "last_step_choices": [
       "\\frac{dy}{dx}=e^{\\sin x^3}+e^{x^2}",
@@ -2787,7 +2787,7 @@
       "Keep e^{\\sin^{-1}x}",
       "Multiply by derivative of \\sin^{-1}x"
      ],
-     "hint": "Derivative of \\sin^{-1}x is 1/\\sqrt{1-x^2}."
+     "hint": "Derivative of sin^-1 x is 1/sqrt(1-x^2)."
     },
     {
      "id": "exp-003",
